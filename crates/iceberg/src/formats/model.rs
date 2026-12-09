@@ -21,19 +21,27 @@ use super::{ModelWriteBuilder, ReadBuilder};
 use crate::io::{InputFile, OutputFile};
 use crate::spec::DataFileFormat;
 
-/// Bridges a physical [`DataFileFormat`] and an in-memory data representation `D`
-/// with engine schema representation `S`.
-pub trait FormatModel<D, S = ()>: Debug + Send + Sync + 'static
-where
-    D: Send + 'static,
-    S: Send + Sync + 'static,
-{
+/// Bridges a physical [`DataFileFormat`] and its in-memory data and schema types.
+pub trait FormatModel: Debug + Send + Sync + 'static {
+    /// In-memory record or batch type.
+    type Data: Send + 'static;
+    /// Engine schema for the in-memory data.
+    type Schema: Send + Sync + 'static;
+
     /// Physical file format read and written by this model.
     fn format(&self) -> DataFileFormat;
 
+    /// Whether Arrow scans can use a native reader for this model's data and delete files.
+    ///
+    /// Returning `true` lets the native Parquet scanner bypass [`Self::read_builder`].
+    fn supports_native_scan(&self) -> bool {
+        false
+    }
+
     /// Creates a reader builder for `input_file`.
-    fn read_builder(&self, input_file: InputFile) -> ReadBuilder<D, S>;
+    fn read_builder(&self, input_file: InputFile) -> ReadBuilder<Self::Data, Self::Schema>;
 
     /// Creates a physical writer builder for `output_file`.
-    fn write_builder(&self, output_file: OutputFile) -> ModelWriteBuilder<D, S>;
+    fn write_builder(&self, output_file: OutputFile)
+    -> ModelWriteBuilder<Self::Data, Self::Schema>;
 }

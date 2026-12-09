@@ -30,11 +30,12 @@ pub type BoxBatchStream<D> = BoxStream<'static, Result<D>>;
 
 /// Format-specific reader builder contract implemented by [`FormatModel`](super::FormatModel)s.
 #[async_trait::async_trait]
-pub trait FormatReadBuilder<D, S = ()>: Send
-where
-    D: Send + 'static,
-    S: Send + Sync + 'static,
-{
+pub trait FormatReadBuilder: Send {
+    /// In-memory record or batch type.
+    type Data: Send + 'static;
+    /// Engine schema for the in-memory data.
+    type Schema: Send + Sync + 'static;
+
     /// Restricts the read to the byte range `[start, start + length)`.
     fn split(&mut self, start: u64, length: u64);
 
@@ -42,7 +43,7 @@ where
     fn project(&mut self, schema: SchemaRef);
 
     /// Sets the engine's projected schema representation.
-    fn engine_projection(&mut self, schema: S);
+    fn engine_projection(&mut self, schema: Self::Schema);
 
     /// Sets whether column matching and pushed-down filters are case-sensitive.
     fn case_sensitive(&mut self, _case_sensitive: bool) {}
@@ -69,12 +70,12 @@ where
     fn key_metadata(&mut self, key_metadata: Vec<u8>);
 
     /// Opens the file and returns the output stream.
-    async fn build(self: Box<Self>) -> Result<BoxBatchStream<D>>;
+    async fn build(self: Box<Self>) -> Result<BoxBatchStream<Self::Data>>;
 }
 
 /// Fluent builder for reading an [`InputFile`](crate::io::InputFile) into `D`.
 pub struct ReadBuilder<D, S = ()> {
-    inner: Box<dyn FormatReadBuilder<D, S>>,
+    inner: Box<dyn FormatReadBuilder<Data = D, Schema = S>>,
 }
 
 impl<D, S> fmt::Debug for ReadBuilder<D, S> {
@@ -89,7 +90,7 @@ where
     S: Send + Sync + 'static,
 {
     /// Wraps a format-specific [`FormatReadBuilder`] implementation.
-    pub fn new(inner: Box<dyn FormatReadBuilder<D, S>>) -> Self {
+    pub fn new(inner: Box<dyn FormatReadBuilder<Data = D, Schema = S>>) -> Self {
         Self { inner }
     }
 

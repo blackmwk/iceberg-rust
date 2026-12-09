@@ -15,6 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Avro file format model for Apache Iceberg.
+//!
+//! Register [`AvroFormatModel`] with a table's format registry.
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use iceberg::formats::FormatModelRegistry;
+//! use iceberg::table::Table;
+//! use iceberg_format_avro::AvroFormatModel;
+//!
+//! let registry = FormatModelRegistry::new();
+//! registry.register(Arc::new(AvroFormatModel))?;
+//! let table_builder = Table::builder().format_model_registry(registry);
+//! # Ok::<(), iceberg::Error>(())
+//! ```
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Write};
 use std::sync::Arc;
@@ -34,35 +51,33 @@ use arrow_schema::{
     DataType, Field, FieldRef, Fields, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef, TimeUnit,
 };
 use bytes::Bytes;
-use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
-use rand::RngCore;
-use serde_json::Value as JsonValue;
-
-use super::arrow_utils::{
-    apply_id_to_constant, cast_batch_to_engine_projection, coerce_batch_to_arrow_schema,
-    ensure_output_writable, resolve_encryption_key_metadata,
+use iceberg::arrow::{DEFAULT_MAP_FIELD_NAME, RecordBatchTransformer, schema_to_arrow_schema};
+use iceberg::avro::schema_to_avro_schema;
+use iceberg::encryption::{
+    EncryptedInputFile, EncryptedOutputFile, SecureKey, StandardKeyMetadata,
 };
-use super::{
+use iceberg::formats::arrow::{
+    FIELD_ID_META_KEY, assign_field_ids, cast_batch_to_engine_projection,
+    coerce_batch_to_arrow_schema,
+};
+use iceberg::formats::{
     BoxBatchStream, FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder,
-    ModelWriteBuilder, ReadBuilder,
+    ModelWriteBuilder, ReadBuilder, ensure_output_writable, resolve_encryption_key_metadata,
 };
-use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
-use crate::arrow::{DEFAULT_MAP_FIELD_NAME, schema_to_arrow_schema};
-use crate::avro::schema_to_avro_schema;
-use crate::encryption::{EncryptedInputFile, EncryptedOutputFile, SecureKey, StandardKeyMetadata};
-use crate::error::invalid_data;
-use crate::io::{InputFile, OutputFile};
-use crate::metadata_columns::{
+use iceberg::io::{InputFile, OutputFile};
+use iceberg::metadata_columns::{
     RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_DELETE_FILE_PATH, RESERVED_FIELD_ID_POS,
 };
-use crate::spec::{
+use iceberg::spec::{
     DataContentType, DataFileBuilder, DataFileFormat, Datum, Literal, NameMapping, PrimitiveType,
     Schema, SchemaRef, Struct, Type,
 };
-use crate::writer::base_writer::position_delete_writer::{
+use iceberg::writer::base_writer::position_delete_writer::{
     position_delete_schema, validate_position_delete_batch,
 };
-use crate::{Error, ErrorKind, Result};
+use iceberg::{Error, ErrorKind, Result};
+use rand::RngCore;
+use serde_json::Value as JsonValue;
 
 const OCF_MAGIC: &[u8; 4] = b"Obj\x01";
 const OCF_SYNC_SIZE: usize = 16;
@@ -70,7 +85,7 @@ const OCF_META_PREFIX: &str = "__iceberg.ocf.meta.";
 const PROPERTY_AVRO_COMPRESSION: &str = "write.avro.compression-codec";
 const PROPERTY_DELETE_AVRO_COMPRESSION: &str = "write.delete.avro.compression-codec";
 
-/// Built-in [`FormatModel`] for reading and writing Avro Object Container Files as Arrow [`RecordBatch`]es.
+/// [`FormatModel`] for reading and writing Avro Object Container Files as Arrow [`RecordBatch`]es.
 #[derive(Clone, Debug, Default)]
 pub struct AvroFormatModel;
 
@@ -81,7 +96,10 @@ impl AvroFormatModel {
     }
 }
 
-impl FormatModel<RecordBatch, ArrowSchemaRef> for AvroFormatModel {
+impl FormatModel for AvroFormatModel {
+    type Data = RecordBatch;
+    type Schema = ArrowSchemaRef;
+
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Avro
     }
@@ -130,7 +148,10 @@ struct AvroReadBuilder {
 }
 
 #[async_trait::async_trait]
-impl FormatReadBuilder<RecordBatch, ArrowSchemaRef> for AvroReadBuilder {
+impl FormatReadBuilder for AvroReadBuilder {
+    type Data = RecordBatch;
+    type Schema = ArrowSchemaRef;
+
     fn split(&mut self, start: u64, length: u64) {
         self.split = Some((start, length));
     }
@@ -191,29 +212,31 @@ impl FormatReadBuilder<RecordBatch, ArrowSchemaRef> for AvroReadBuilder {
         if let Some(bs) = batch_size {
             reader_builder = reader_builder.with_batch_size(bs);
         }
-        let mut reader = reader_builder
-            .build(Cursor::new(ocf_bytes))
-            .map_err(|e| invalid_data!("Failed to open Avro OCF reader").with_source(e))?;
+        let mut reader = reader_builder.build(Cursor::new(ocf_bytes)).map_err(|e| {
+            Error::new(ErrorKind::DataInvalid, "Failed to open Avro OCF reader").with_source(e)
+        })?;
 
-        let avro_schema: JsonValue = serde_json::from_slice(
-            reader
-                .avro_header()
-                .get(SCHEMA_METADATA_KEY)
-                .ok_or_else(|| invalid_data!("Avro OCF file has no avro.schema header"))?,
-        )?;
+        let avro_schema: JsonValue =
+            serde_json::from_slice(reader.avro_header().get(SCHEMA_METADATA_KEY).ok_or_else(
+                || {
+                    Error::new(
+                        ErrorKind::DataInvalid,
+                        "Avro OCF file has no avro.schema header",
+                    )
+                },
+            )?)?;
 
         let has_field_ids = avro_json_has_field_ids(&avro_schema);
 
         let (mut transformer, project_pos) = if let Some(proj) = &projected_schema {
-            let projected_field_ids: Vec<i32> =
-                proj.as_struct().fields().iter().map(|f| f.id).collect();
-            let project_pos = projected_field_ids.contains(&RESERVED_FIELD_ID_POS);
-            let mut tb = RecordBatchTransformerBuilder::new(proj.clone(), &projected_field_ids);
-            tb = apply_id_to_constant(tb, proj, &id_to_constant)?;
-            if project_pos {
-                tb = tb.with_virtual_field(RESERVED_FIELD_ID_POS);
-            }
-            (Some(tb.build()), project_pos)
+            let project_pos = proj.field_by_id(RESERVED_FIELD_ID_POS).is_some();
+            (
+                Some(RecordBatchTransformer::for_projection(
+                    proj.clone(),
+                    &id_to_constant,
+                )?),
+                project_pos,
+            )
         } else {
             (None, false)
         };
@@ -221,8 +244,9 @@ impl FormatReadBuilder<RecordBatch, ArrowSchemaRef> for AvroReadBuilder {
         let stream = futures::stream::iter(std::iter::from_fn(move || {
             let next_item = reader.next()?;
             let result = (|| -> Result<RecordBatch> {
-                let raw_batch = next_item
-                    .map_err(|e| invalid_data!("Failed to decode Avro batch").with_source(e))?;
+                let raw_batch = next_item.map_err(|e| {
+                    Error::new(ErrorKind::DataInvalid, "Failed to decode Avro batch").with_source(e)
+                })?;
                 let num_rows = raw_batch.num_rows();
                 let batch_start_pos = current_row_pos;
                 current_row_pos += num_rows as i64;
@@ -290,11 +314,7 @@ fn rehydrate_avro_batch(
 
     let mut schema: ArrowSchemaRef = Arc::new(ArrowSchema::new(hydrated_struct.fields().clone()));
     if !has_field_ids {
-        schema = if let Some(nm) = name_mapping {
-            crate::arrow::reader::apply_name_mapping_to_arrow_schema(schema, nm)?
-        } else {
-            crate::arrow::reader::add_fallback_field_ids_to_arrow_schema(&schema)
-        };
+        schema = assign_field_ids(schema, name_mapping)?;
     }
 
     let mut fields: Vec<FieldRef> = schema.fields().to_vec();
@@ -306,7 +326,7 @@ fn rehydrate_avro_batch(
         for (field, col) in fields.into_iter().zip(columns) {
             let dominated_by_constant = field
                 .metadata()
-                .get(PARQUET_FIELD_ID_META_KEY)
+                .get(FIELD_ID_META_KEY)
                 .and_then(|v| v.parse::<i32>().ok())
                 .is_some_and(|id| id_to_constant.contains_key(&id));
             if !dominated_by_constant {
@@ -320,8 +340,12 @@ fn rehydrate_avro_batch(
 
     let final_schema = Arc::new(ArrowSchema::new(fields));
     let options = RecordBatchOptions::new().with_row_count(Some(num_rows));
-    RecordBatch::try_new_with_options(final_schema, columns, &options)
-        .map_err(|e| invalid_data!("Failed to construct Avro RecordBatch: {e}"))
+    RecordBatch::try_new_with_options(final_schema, columns, &options).map_err(|e| {
+        Error::new(
+            ErrorKind::DataInvalid,
+            format!("Failed to construct Avro RecordBatch: {e}"),
+        )
+    })
 }
 
 fn rehydrate_struct(
@@ -330,9 +354,12 @@ fn rehydrate_struct(
     has_field_ids: bool,
     projected_schema: Option<&Schema>,
 ) -> Result<StructArray> {
-    let avro_fields = avro_record["fields"]
-        .as_array()
-        .ok_or_else(|| invalid_data!("Expected Avro record schema, got {avro_record}"))?;
+    let avro_fields = avro_record["fields"].as_array().ok_or_else(|| {
+        Error::new(
+            ErrorKind::DataInvalid,
+            format!("Expected Avro record schema, got {avro_record}"),
+        )
+    })?;
 
     let mut new_fields = Vec::with_capacity(struct_arr.fields().len());
     let mut new_cols = Vec::with_capacity(struct_arr.num_columns());
@@ -343,9 +370,12 @@ fn rehydrate_struct(
         .zip(struct_arr.columns())
         .enumerate()
     {
-        let avro_field = avro_fields
-            .get(idx)
-            .ok_or_else(|| invalid_data!("Avro record field count mismatch at index {idx}"))?;
+        let avro_field = avro_fields.get(idx).ok_or_else(|| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                format!("Avro record field count mismatch at index {idx}"),
+            )
+        })?;
         let field_id = avro_field["field-id"].as_i64().map(|v| v as i32);
         let branch = non_null_avro_branch(&avro_field["type"]);
         let target_iceberg_type = field_id
@@ -371,13 +401,18 @@ fn rehydrate_struct(
         struct_arr.nulls().cloned(),
         struct_arr.len(),
     )
-    .map_err(|e| invalid_data!("Failed to rebuild hydrated Avro StructArray: {e}"))
+    .map_err(|e| {
+        Error::new(
+            ErrorKind::DataInvalid,
+            format!("Failed to rebuild hydrated Avro StructArray: {e}"),
+        )
+    })
 }
 
 fn with_optional_field_id(mut field: Field, field_id: Option<i32>) -> Field {
     if let Some(id) = field_id {
         let mut md = field.metadata().clone();
-        md.insert(PARQUET_FIELD_ID_META_KEY.to_string(), id.to_string());
+        md.insert(FIELD_ID_META_KEY.to_string(), id.to_string());
         field = field.with_metadata(md);
     }
     field
@@ -395,13 +430,18 @@ fn rehydrate_field_and_array(
     if avro_branch["type"].as_str() == Some("array")
         && avro_branch["logicalType"].as_str() == Some("map")
     {
-        let list = array
-            .as_list_opt::<i32>()
-            .ok_or_else(|| invalid_data!("Expected ListArray for Avro logical map"))?;
-        let kv_struct = list
-            .values()
-            .as_struct_opt()
-            .ok_or_else(|| invalid_data!("Expected StructArray inside Avro logical map"))?;
+        let list = array.as_list_opt::<i32>().ok_or_else(|| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                "Expected ListArray for Avro logical map",
+            )
+        })?;
+        let kv_struct = list.values().as_struct_opt().ok_or_else(|| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                "Expected StructArray inside Avro logical map",
+            )
+        })?;
         let hydrated_kv = rehydrate_struct(
             kv_struct,
             non_null_avro_branch(&avro_branch["items"]),
@@ -420,7 +460,12 @@ fn rehydrate_field_and_array(
             list.nulls().cloned(),
             false,
         )
-        .map_err(|e| invalid_data!("Failed to build MapArray from Avro logical map: {e}"))?;
+        .map_err(|e| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                format!("Failed to build MapArray from Avro logical map: {e}"),
+            )
+        })?;
         let map_field = with_optional_field_id(
             Field::new(
                 arrow_field.name(),
@@ -436,7 +481,7 @@ fn rehydrate_field_and_array(
         DataType::Struct(_) => {
             let sub_struct = array
                 .as_struct_opt()
-                .ok_or_else(|| invalid_data!("Expected StructArray"))?;
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Expected StructArray"))?;
             let hydrated =
                 rehydrate_struct(sub_struct, avro_branch, has_field_ids, projected_schema)?;
             let f = with_optional_field_id(
@@ -452,7 +497,7 @@ fn rehydrate_field_and_array(
         DataType::List(elem_field) => {
             let list = array
                 .as_list_opt::<i32>()
-                .ok_or_else(|| invalid_data!("Expected ListArray"))?;
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Expected ListArray"))?;
             let elem_id = avro_branch["element-id"].as_i64().map(|v| v as i32);
             let elem_target = elem_id
                 .and_then(|id| projected_schema.and_then(|s| s.field_by_id(id)))
@@ -473,7 +518,12 @@ fn rehydrate_field_and_array(
                 new_vals,
                 list.nulls().cloned(),
             )
-            .map_err(|e| invalid_data!("Failed to rebuild ListArray: {e}"))?;
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    format!("Failed to rebuild ListArray: {e}"),
+                )
+            })?;
             let f = with_optional_field_id(
                 Field::new(
                     arrow_field.name(),
@@ -487,7 +537,7 @@ fn rehydrate_field_and_array(
         DataType::Map(_entries_field, sorted) => {
             let map = array
                 .as_map_opt()
-                .ok_or_else(|| invalid_data!("Expected MapArray"))?;
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Expected MapArray"))?;
             let key_id = avro_branch["key-id"].as_i64().map(|v| v as i32);
             let val_id = avro_branch["value-id"].as_i64().map(|v| v as i32);
             let val_target = val_id
@@ -511,7 +561,12 @@ fn rehydrate_field_and_array(
                 entries.nulls().cloned(),
                 entries.len(),
             )
-            .map_err(|e| invalid_data!("Failed to rebuild MapArray entries: {e}"))?;
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    format!("Failed to rebuild MapArray entries: {e}"),
+                )
+            })?;
             let new_entries_field = Arc::new(Field::new(
                 DEFAULT_MAP_FIELD_NAME,
                 DataType::Struct(kv_fields),
@@ -524,7 +579,12 @@ fn rehydrate_field_and_array(
                 map.nulls().cloned(),
                 *sorted,
             )
-            .map_err(|e| invalid_data!("Failed to rebuild MapArray: {e}"))?;
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    format!("Failed to rebuild MapArray: {e}"),
+                )
+            })?;
             let f = with_optional_field_id(
                 Field::new(
                     arrow_field.name(),
@@ -596,7 +656,7 @@ fn append_pos_column(batch: RecordBatch, start_pos: i64) -> Result<RecordBatch> 
     let pos_array: ArrayRef = Arc::new(Int64Array::from(pos_values));
     let pos_field = Arc::new(
         Field::new(RESERVED_COL_NAME_POS, DataType::Int64, false).with_metadata(HashMap::from([(
-            PARQUET_FIELD_ID_META_KEY.to_string(),
+            FIELD_ID_META_KEY.to_string(),
             RESERVED_FIELD_ID_POS.to_string(),
         )])),
     );
@@ -605,8 +665,14 @@ fn append_pos_column(batch: RecordBatch, start_pos: i64) -> Result<RecordBatch> 
     let mut cols = batch.columns().to_vec();
     cols.push(pos_array);
     let options = RecordBatchOptions::new().with_row_count(Some(num_rows));
-    RecordBatch::try_new_with_options(Arc::new(ArrowSchema::new(fields)), cols, &options)
-        .map_err(|e| invalid_data!("Failed to append _pos column to Avro batch: {e}"))
+    RecordBatch::try_new_with_options(Arc::new(ArrowSchema::new(fields)), cols, &options).map_err(
+        |e| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                format!("Failed to append _pos column to Avro batch: {e}"),
+            )
+        },
+    )
 }
 
 fn read_zigzag_i64(bytes: &[u8], offset: &mut usize) -> Result<i64> {
@@ -614,7 +680,10 @@ fn read_zigzag_i64(bytes: &[u8], offset: &mut usize) -> Result<i64> {
     let mut acc = 0u64;
     loop {
         if *offset >= bytes.len() {
-            return Err(invalid_data!("Unexpected EOF reading Avro varint"));
+            return Err(Error::new(
+                ErrorKind::DataInvalid,
+                "Unexpected EOF reading Avro varint",
+            ));
         }
         let b = bytes[*offset];
         *offset += 1;
@@ -625,18 +694,28 @@ fn read_zigzag_i64(bytes: &[u8], offset: &mut usize) -> Result<i64> {
         }
         shift += 7;
         if shift > 63 {
-            return Err(invalid_data!("Avro varint overflow"));
+            return Err(Error::new(ErrorKind::DataInvalid, "Avro varint overflow"));
         }
     }
 }
 
 fn skip_len_prefixed_bytes(bytes: &[u8], offset: &mut usize) -> Result<()> {
     let len = read_zigzag_i64(bytes, offset)?;
-    let len = usize::try_from(len).map_err(|_| invalid_data!("Negative Avro byte length {len}"))?;
+    let len = usize::try_from(len).map_err(|_| {
+        Error::new(
+            ErrorKind::DataInvalid,
+            format!("Negative Avro byte length {len}"),
+        )
+    })?;
     *offset = offset
         .checked_add(len)
         .filter(|&end| end <= bytes.len())
-        .ok_or_else(|| invalid_data!("Avro metadata entry exceeds file length"))?;
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                "Avro metadata entry exceeds file length",
+            )
+        })?;
     Ok(())
 }
 
@@ -645,7 +724,10 @@ fn skip_len_prefixed_bytes(bytes: &[u8], offset: &mut usize) -> Result<()> {
 /// reconstructed OCF bytes and the exact starting row offset of the slice.
 fn slice_ocf_by_byte_range(bytes: &[u8], start: u64, length: u64) -> Result<(Bytes, i64)> {
     if bytes.len() < OCF_MAGIC.len() + 1 + OCF_SYNC_SIZE || &bytes[..4] != OCF_MAGIC {
-        return Err(invalid_data!("Invalid Avro OCF header magic"));
+        return Err(Error::new(
+            ErrorKind::DataInvalid,
+            "Invalid Avro OCF header magic",
+        ));
     }
     let mut offset = 4usize;
     loop {
@@ -657,7 +739,7 @@ fn slice_ocf_by_byte_range(bytes: &[u8], start: u64, length: u64) -> Result<(Byt
             let _byte_size = read_zigzag_i64(bytes, &mut offset)?;
             count
                 .checked_neg()
-                .ok_or_else(|| invalid_data!("Invalid Avro map block count"))?
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Invalid Avro map block count"))?
         } else {
             count
         };
@@ -671,7 +753,7 @@ fn slice_ocf_by_byte_range(bytes: &[u8], start: u64, length: u64) -> Result<(Byt
     let header_end = offset
         .checked_add(OCF_SYNC_SIZE)
         .filter(|&end| end <= bytes.len())
-        .ok_or_else(|| invalid_data!("Truncated Avro OCF sync marker"))?;
+        .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Truncated Avro OCF sync marker"))?;
     let sync_marker = &bytes[header_sync_pos..header_end];
 
     let end = start.saturating_add(length);
@@ -686,16 +768,19 @@ fn slice_ocf_by_byte_range(bytes: &[u8], start: u64, length: u64) -> Result<(Byt
         let block_rows = read_zigzag_i64(bytes, &mut pos)?;
         let block_byte_size = read_zigzag_i64(bytes, &mut pos)?;
         let block_byte_size = usize::try_from(block_byte_size)
-            .map_err(|_| invalid_data!("Negative Avro block byte size"))?;
+            .map_err(|_| Error::new(ErrorKind::DataInvalid, "Negative Avro block byte size"))?;
         let sync_start = pos
             .checked_add(block_byte_size)
-            .ok_or_else(|| invalid_data!("Avro block size overflow"))?;
+            .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Avro block size overflow"))?;
         let block_end = sync_start
             .checked_add(OCF_SYNC_SIZE)
             .filter(|&e| e <= bytes.len())
-            .ok_or_else(|| invalid_data!("Truncated Avro OCF data block"))?;
+            .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Truncated Avro OCF data block"))?;
         if &bytes[sync_start..block_end] != sync_marker {
-            return Err(invalid_data!("Invalid Avro OCF block sync marker"));
+            return Err(Error::new(
+                ErrorKind::DataInvalid,
+                "Invalid Avro OCF block sync marker",
+            ));
         }
 
         if current_sync_pos < start {
@@ -720,18 +805,6 @@ fn slice_ocf_by_byte_range(bytes: &[u8], start: u64, length: u64) -> Result<(Byt
         out.extend_from_slice(&bytes[s..slice_end]);
     }
     Ok((Bytes::from(out), skipped_rows))
-}
-
-/// Reads a UTF-8 metadata value for `key` from an Avro OCF file's header.
-#[cfg(test)]
-pub(crate) fn read_ocf_header_metadata(bytes: &[u8], key: &str) -> Result<Option<String>> {
-    let reader = AvroReaderBuilder::new()
-        .build(Cursor::new(bytes))
-        .map_err(|e| invalid_data!("Failed to read Avro OCF header").with_source(e))?;
-    Ok(reader
-        .avro_header()
-        .get(key)
-        .map(|v| String::from_utf8_lossy(v).into_owned()))
 }
 
 #[derive(Debug, Default)]
@@ -839,8 +912,11 @@ fn parse_avro_compression(
         "snappy" => Ok(Some(AvroCompressionCodec::Snappy)),
         "zstd" | "zstandard" => Ok(Some(AvroCompressionCodec::ZStandard)),
         "uncompressed" | "none" | "null" => Ok(None),
-        other => Err(invalid_data!(
-            "Invalid Avro compression codec: {other}. Supported codecs: gzip, deflate, snappy, zstd, uncompressed"
+        other => Err(Error::new(
+            ErrorKind::DataInvalid,
+            format!(
+                "Invalid Avro compression codec: {other}. Supported codecs: gzip, deflate, snappy, zstd, uncompressed"
+            ),
         )),
     }
 }
@@ -945,7 +1021,7 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
         (DataType::Struct(_), DataType::Struct(tgt_fields)) => {
             let s = array
                 .as_struct_opt()
-                .ok_or_else(|| invalid_data!("Expected StructArray"))?;
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Expected StructArray"))?;
             let cols = s
                 .columns()
                 .iter()
@@ -959,13 +1035,18 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
                     s.nulls().cloned(),
                     s.len(),
                 )
-                .map_err(|e| invalid_data!("Failed to convert struct for Avro writer: {e}"))?,
+                .map_err(|e| {
+                    Error::new(
+                        ErrorKind::DataInvalid,
+                        format!("Failed to convert struct for Avro writer: {e}"),
+                    )
+                })?,
             ))
         }
         (DataType::List(_), DataType::List(tgt_elem)) => {
             let l = array
                 .as_list_opt::<i32>()
-                .ok_or_else(|| invalid_data!("Expected ListArray"))?;
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Expected ListArray"))?;
             let vals = rewrite_array_for_avro_writer(l.values(), tgt_elem)?;
             Ok(Arc::new(
                 ListArray::try_new(
@@ -974,15 +1055,23 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
                     vals,
                     l.nulls().cloned(),
                 )
-                .map_err(|e| invalid_data!("Failed to convert list for Avro writer: {e}"))?,
+                .map_err(|e| {
+                    Error::new(
+                        ErrorKind::DataInvalid,
+                        format!("Failed to convert list for Avro writer: {e}"),
+                    )
+                })?,
             ))
         }
         (DataType::Map(_, _), DataType::List(tgt_item)) => {
             let m = array
                 .as_map_opt()
-                .ok_or_else(|| invalid_data!("Expected MapArray"))?;
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Expected MapArray"))?;
             let DataType::Struct(tgt_kv_fields) = tgt_item.data_type() else {
-                return Err(invalid_data!("Expected struct item for logical map array"));
+                return Err(Error::new(
+                    ErrorKind::DataInvalid,
+                    "Expected struct item for logical map array",
+                ));
             };
             let entries = m.entries();
             let k_col = rewrite_array_for_avro_writer(entries.column(0), &tgt_kv_fields[0])?;
@@ -993,7 +1082,12 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
                 entries.nulls().cloned(),
                 entries.len(),
             )
-            .map_err(|e| invalid_data!("Failed to convert map entries for Avro writer: {e}"))?;
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    format!("Failed to convert map entries for Avro writer: {e}"),
+                )
+            })?;
             Ok(Arc::new(
                 ListArray::try_new(
                     tgt_item.clone(),
@@ -1001,15 +1095,23 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
                     Arc::new(kv_struct),
                     m.nulls().cloned(),
                 )
-                .map_err(|e| invalid_data!("Failed to convert map to list for Avro writer: {e}"))?,
+                .map_err(|e| {
+                    Error::new(
+                        ErrorKind::DataInvalid,
+                        format!("Failed to convert map to list for Avro writer: {e}"),
+                    )
+                })?,
             ))
         }
         (DataType::Map(_, _), DataType::Map(tgt_entries, sorted)) => {
             let m = array
                 .as_map_opt()
-                .ok_or_else(|| invalid_data!("Expected MapArray"))?;
+                .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Expected MapArray"))?;
             let DataType::Struct(tgt_kv_fields) = tgt_entries.data_type() else {
-                return Err(invalid_data!("Expected struct entries in Map"));
+                return Err(Error::new(
+                    ErrorKind::DataInvalid,
+                    "Expected struct entries in Map",
+                ));
             };
             let entries = m.entries();
             let k_col = rewrite_array_for_avro_writer(entries.column(0), &tgt_kv_fields[0])?;
@@ -1020,7 +1122,12 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
                 entries.nulls().cloned(),
                 entries.len(),
             )
-            .map_err(|e| invalid_data!("Failed to convert map entries for Avro writer: {e}"))?;
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    format!("Failed to convert map entries for Avro writer: {e}"),
+                )
+            })?;
             Ok(Arc::new(
                 MapArray::try_new(
                     tgt_entries.clone(),
@@ -1029,7 +1136,12 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
                     m.nulls().cloned(),
                     *sorted,
                 )
-                .map_err(|e| invalid_data!("Failed to convert map for Avro writer: {e}"))?,
+                .map_err(|e| {
+                    Error::new(
+                        ErrorKind::DataInvalid,
+                        format!("Failed to convert map for Avro writer: {e}"),
+                    )
+                })?,
             ))
         }
         _ => Ok(array.clone()),
@@ -1037,7 +1149,10 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
 }
 
 #[async_trait::async_trait]
-impl FormatWriteBuilder<RecordBatch, ArrowSchemaRef> for AvroWriteBuilder {
+impl FormatWriteBuilder for AvroWriteBuilder {
+    type Data = RecordBatch;
+    type Schema = ArrowSchemaRef;
+
     fn schema(&mut self, schema: SchemaRef) {
         self.schema = Some(schema);
     }
@@ -1074,21 +1189,23 @@ impl FormatWriteBuilder<RecordBatch, ArrowSchemaRef> for AvroWriteBuilder {
         self.aad_prefix = Some(aad_prefix);
     }
 
-    async fn build(mut self: Box<Self>) -> Result<Box<dyn FileAppender<RecordBatch>>> {
+    async fn build(mut self: Box<Self>) -> Result<Box<dyn FileAppender<Data = RecordBatch>>> {
         let schema = match (self.content, self.schema) {
             (DataContentType::PositionDeletes, None) => position_delete_schema(),
             (DataContentType::PositionDeletes, Some(s)) => {
                 if s.as_struct() != position_delete_schema().as_struct() {
-                    return Err(invalid_data!(
-                        "Position deletes require the canonical (file_path, pos) schema"
+                    return Err(Error::new(
+                        ErrorKind::DataInvalid,
+                        "Position deletes require the canonical (file_path, pos) schema",
                     ));
                 }
                 s
             }
             (_, Some(s)) => s,
             (_, None) => {
-                return Err(invalid_data!(
-                    "Schema must be set before building Avro writer"
+                return Err(Error::new(
+                    ErrorKind::DataInvalid,
+                    "Schema must be set before building Avro writer",
                 ));
             }
         };
@@ -1184,7 +1301,9 @@ impl AvroFileAppender {
 }
 
 #[async_trait::async_trait]
-impl FileAppender<RecordBatch> for AvroFileAppender {
+impl FileAppender for AvroFileAppender {
+    type Data = RecordBatch;
+
     async fn write(&mut self, batch: &RecordBatch) -> Result<()> {
         if self.content == DataContentType::PositionDeletes {
             validate_position_delete_batch(batch)?;
@@ -1209,7 +1328,12 @@ impl FileAppender<RecordBatch> for AvroFileAppender {
                 coerced.columns().to_vec(),
                 &options,
             )
-            .map_err(|e| invalid_data!("Failed to rebind batch schema for Avro writer: {e}"))?
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    format!("Failed to rebind batch schema for Avro writer: {e}"),
+                )
+            })?
         } else {
             let cols = coerced
                 .columns()
@@ -1219,7 +1343,12 @@ impl FileAppender<RecordBatch> for AvroFileAppender {
                 .collect::<Result<Vec<_>>>()?;
             let options = RecordBatchOptions::new().with_row_count(Some(coerced.num_rows()));
             RecordBatch::try_new_with_options(self.writer_arrow_schema.clone(), cols, &options)
-                .map_err(|e| invalid_data!("Failed to convert batch for Avro writer: {e}"))?
+                .map_err(|e| {
+                    Error::new(
+                        ErrorKind::DataInvalid,
+                        format!("Failed to convert batch for Avro writer: {e}"),
+                    )
+                })?
         };
 
         self.current_row_num += avro_batch.num_rows();

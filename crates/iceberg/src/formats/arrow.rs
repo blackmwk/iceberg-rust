@@ -25,65 +25,26 @@ use arrow_array::{
 };
 use arrow_cast::{CastOptions, cast_with_options};
 use arrow_schema::{DataType, Field, Fields, SchemaRef as ArrowSchemaRef};
-use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
+pub use parquet::arrow::PARQUET_FIELD_ID_META_KEY as FIELD_ID_META_KEY;
 
+use crate::Result;
 use crate::arrow::record_batch_transformer::{RecordBatchTransformerBuilder, StructConstant};
-use crate::arrow::schema_to_arrow_schema;
-use crate::encryption::{SecureKey, StandardKeyMetadata};
+use crate::arrow::{RecordBatchTransformer, schema_to_arrow_schema};
 use crate::error::invalid_data;
-use crate::io::OutputFile;
-use crate::metadata_columns::{RESERVED_FIELD_ID_PARTITION, get_metadata_field};
-use crate::spec::{Datum, Literal, Schema, Type};
-use crate::{Error, ErrorKind, Result};
-
-pub(super) fn resolve_encryption_key_metadata(
-    key_metadata: Option<StandardKeyMetadata>,
-    encryption_key: Option<SecureKey>,
-    aad_prefix: Option<Box<[u8]>>,
-) -> Result<Option<StandardKeyMetadata>> {
-    match (key_metadata, encryption_key, aad_prefix) {
-        (None, None, None) => Ok(None),
-        (None, None, Some(_)) => Err(invalid_data!(
-            "AAD prefix cannot be set without a file encryption key or key metadata"
-        )),
-        (Some(km), None, None) => Ok(Some(km)),
-        (Some(km), None, Some(aad)) => Ok(Some(km.with_aad_prefix(&aad))),
-        (existing, Some(key), aad) => {
-            let mut km = StandardKeyMetadata::from(key);
-            if let Some(aad) = aad {
-                km = km.with_aad_prefix(&aad);
-            } else if let Some(prev) = existing.as_ref().and_then(|m| m.aad_prefix()) {
-                km = km.with_aad_prefix(prev);
-            }
-            Ok(Some(km))
-        }
-    }
-}
-
-pub(super) async fn ensure_output_writable(
-    output_file: &OutputFile,
-    overwrite: bool,
-) -> Result<()> {
-    if !overwrite && output_file.exists().await? {
-        return Err(Error::new(
-            ErrorKind::PreconditionFailed,
-            format!(
-                "Already exists, cannot overwrite: {}",
-                output_file.location()
-            ),
-        ));
-    }
-    Ok(())
-}
+use crate::metadata_columns::{
+    RESERVED_FIELD_ID_PARTITION, RESERVED_FIELD_ID_POS, get_metadata_field,
+};
+use crate::spec::{Datum, Literal, NameMapping, Schema, SchemaRef, Type};
 
 fn field_id_opt(field: &Field) -> Option<i32> {
     field
         .metadata()
-        .get(PARQUET_FIELD_ID_META_KEY)
+        .get(FIELD_ID_META_KEY)
         .and_then(|v| v.parse::<i32>().ok())
 }
 
-pub(super) fn coerce_batch_to_arrow_schema<'a>(
+/// Aligns input columns to the Iceberg writer schema by field ID, name, or position.
+pub fn coerce_batch_to_arrow_schema<'a>(
     batch: &'a RecordBatch,
     target_schema: &ArrowSchemaRef,
     engine_schema: Option<&ArrowSchemaRef>,
@@ -270,7 +231,8 @@ fn coerce_array(source: &ArrayRef, target_field: &Field) -> Result<ArrayRef> {
     }
 }
 
-pub(super) fn cast_batch_to_engine_projection(
+/// Casts a decoded batch to the requested engine projection.
+pub fn cast_batch_to_engine_projection(
     batch: RecordBatch,
     engine_projection: &ArrowSchemaRef,
 ) -> Result<RecordBatch> {
@@ -288,7 +250,36 @@ pub(super) fn cast_batch_to_engine_projection(
         .map_err(|e| invalid_data!("Failed to cast batch to engine projection: {e}"))
 }
 
-pub(super) fn apply_id_to_constant(
+/// Assigns IDs to a file schema using its name mapping or the Iceberg positional fallback.
+pub fn assign_field_ids(
+    schema: ArrowSchemaRef,
+    mapping: Option<&NameMapping>,
+) -> Result<ArrowSchemaRef> {
+    match mapping {
+        Some(mapping) => crate::arrow::reader::apply_name_mapping_to_arrow_schema(schema, mapping),
+        None => Ok(crate::arrow::reader::add_fallback_field_ids_to_arrow_schema(&schema)),
+    }
+}
+
+impl RecordBatchTransformer {
+    /// Projects decoded batches to an Iceberg schema with per-file field constants.
+    pub fn for_projection(schema: SchemaRef, constants: &HashMap<i32, Literal>) -> Result<Self> {
+        let field_ids: Vec<_> = schema
+            .as_struct()
+            .fields()
+            .iter()
+            .map(|field| field.id)
+            .collect();
+        let mut builder = RecordBatchTransformerBuilder::new(schema.clone(), &field_ids);
+        builder = apply_id_to_constant(builder, &schema, constants)?;
+        if field_ids.contains(&RESERVED_FIELD_ID_POS) {
+            builder = builder.with_virtual_field(RESERVED_FIELD_ID_POS);
+        }
+        Ok(builder.build())
+    }
+}
+
+fn apply_id_to_constant(
     mut builder: RecordBatchTransformerBuilder,
     projected_schema: &Schema,
     constants: &HashMap<i32, Literal>,

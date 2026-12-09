@@ -43,8 +43,7 @@ use super::predicate_visitor::{
 };
 use super::row_lineage::synthesize_row_id_column;
 use super::{
-    ArrowFileReader, ArrowReader, ParquetReadOptions, add_fallback_field_ids_to_arrow_schema,
-    apply_name_mapping_to_arrow_schema, coerce_list_layouts, find_leaf_by_field_id,
+    ArrowFileReader, ArrowReader, ParquetReadOptions, coerce_list_layouts, find_leaf_by_field_id,
 };
 use crate::arrow::build_partition_constant;
 use crate::arrow::caching_delete_file_loader::CachingDeleteFileLoader;
@@ -68,7 +67,7 @@ use crate::metadata_columns::{
 };
 use crate::runtime::Runtime;
 use crate::scan::{ArrowRecordBatchStream, FileScanTask, FileScanTaskStream};
-use crate::spec::{DataFileFormat, Datum, Literal, PartitionSpec, Schema, Struct};
+use crate::spec::{DataFileFormat, Datum, Literal, NameMapping, PartitionSpec, Schema, Struct};
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
@@ -173,7 +172,7 @@ impl FileScanTaskReader {
         }
 
         if task.data_file_format() != DataFileFormat::Parquet
-            || !self.format_model_registry.is_builtin_parquet_arrow()
+            || !self.format_model_registry.use_native_parquet_scan()
         {
             return self.process_with_format_model(task).await;
         }
@@ -215,22 +214,6 @@ impl FileScanTaskReader {
             .abort_on_drop();
         let (parquet_file_reader, arrow_metadata) = opening.await??;
 
-        // Check if Parquet file has embedded field IDs
-        // Corresponds to Java's ParquetSchemaUtil.hasIds()
-        // Reference: parquet/src/main/java/org/apache/iceberg/parquet/ParquetSchemaUtil.java:118
-        let missing_field_ids = arrow_metadata
-            .schema()
-            .fields()
-            .iter()
-            .next()
-            .is_some_and(|f| f.metadata().get(PARQUET_FIELD_ID_META_KEY).is_none());
-
-        // Position-based fallback applies only when the file has no embedded field IDs
-        // AND no name mapping is available. With a name mapping, field IDs are assigned
-        // to the Arrow schema below, and projection/predicate planning must use them
-        // (see #2403).
-        let use_position_fallback = missing_field_ids && task.name_mapping().is_none();
-
         let project_pos = task.project_field_ids().contains(&RESERVED_FIELD_ID_POS);
         let project_row_id = task.project_field_ids().contains(&RESERVED_FIELD_ID_ROW_ID);
 
@@ -248,10 +231,10 @@ impl FileScanTaskReader {
 
         let install_row_number = need_row_number || no_data_columns_projected;
 
-        let arrow_metadata = Self::configure_arrow_reader_metadata(
+        let (arrow_metadata, use_position_fallback) = ArrowReader::prepare_parquet_metadata(
             arrow_metadata,
-            &task,
-            missing_field_ids,
+            Some(task.schema()),
+            task.name_mapping().map(AsRef::as_ref),
             install_row_number,
         )?;
 
@@ -713,72 +696,6 @@ impl FileScanTaskReader {
 
     /// Applies all task-specific schema and virtual-column options, rebuilding the
     /// Arrow reader metadata at most once.
-    fn configure_arrow_reader_metadata(
-        arrow_metadata: ArrowReaderMetadata,
-        task: &FileScanTask,
-        missing_field_ids: bool,
-        install_row_number: bool,
-    ) -> Result<ArrowReaderMetadata> {
-        // Schema resolution follows the Iceberg Column Projection rule:
-        // "Columns in Iceberg data files are selected by field id."
-        // https://iceberg.apache.org/spec/#column-projection
-        //
-        // This mirrors Java's ReadConf strategy: use embedded IDs with pruneColumns();
-        // otherwise, use applyNameMapping() followed by pruneColumns() when configured, or
-        // addFallbackIds() followed by pruneColumnsFallback() for position-based fallback.
-        // The fast path returns early without materializing an owned schema.
-        //
-        // Rewrite fixed-size lists and list views to lists first, so everything below,
-        // including the emitted batches, sees `List` or `LargeList`.
-        let coerced_lists = coerce_list_layouts(arrow_metadata.schema());
-        let file_schema = coerced_lists.as_ref().unwrap_or(arrow_metadata.schema());
-        let arrow_schema = if missing_field_ids {
-            let schema = if let Some(name_mapping) = task.name_mapping() {
-                apply_name_mapping_to_arrow_schema(Arc::clone(file_schema), name_mapping)?
-            } else {
-                add_fallback_field_ids_to_arrow_schema(file_schema)
-            };
-            // Coerce INT96 timestamp columns before building the stream reader to avoid
-            // i64 overflow in arrow-rs. Apply this after assigning any missing field IDs
-            // so the final schema contains both changes.
-            coerce_int96_timestamps(&schema, task.schema(), arrow_metadata.parquet_schema())?
-                .unwrap_or(schema)
-        } else if let Some(coerced) =
-            coerce_int96_timestamps(file_schema, task.schema(), arrow_metadata.parquet_schema())?
-        {
-            coerced
-        } else if coerced_lists.is_some() || install_row_number {
-            Arc::clone(file_schema)
-        } else {
-            return Ok(arrow_metadata);
-        };
-
-        let mut options = ArrowReaderOptions::new().with_schema(Arc::clone(&arrow_schema));
-        if install_row_number {
-            let row_number_field = Arc::new(
-                Field::new(RESERVED_COL_NAME_POS, DataType::Int64, false)
-                    .with_metadata(HashMap::from([(
-                        PARQUET_FIELD_ID_META_KEY.to_string(),
-                        RESERVED_FIELD_ID_POS.to_string(),
-                    )]))
-                    .with_extension_type(RowNumber),
-            );
-            options = options.with_virtual_columns(vec![row_number_field])?;
-        }
-
-        ArrowReaderMetadata::try_new(Arc::clone(arrow_metadata.metadata()), options).map_err(|e| {
-            Error::new(
-                ErrorKind::Unexpected,
-                format!(
-                    "Failed to create ArrowReaderMetadata with the configured reader options \
-                     (missing_field_ids: {missing_field_ids}, \
-                      install_row_number: {install_row_number}, schema: {arrow_schema})"
-                ),
-            )
-            .with_source(e)
-        })
-    }
-
     /// Reads bloom filters for relevant columns and evaluates the predicate
     /// against them to filter out row groups that definitely don't match.
     async fn filter_row_groups_by_bloom_filter(
@@ -1112,6 +1029,61 @@ impl FileScanTaskReader {
 }
 
 impl ArrowReader {
+    /// Resolves Iceberg field IDs and timestamp types and optionally adds the row position column.
+    /// The returned flag selects positional projection for files without IDs or a name mapping.
+    pub fn prepare_parquet_metadata(
+        metadata: ArrowReaderMetadata,
+        projected_schema: Option<&Schema>,
+        name_mapping: Option<&NameMapping>,
+        install_row_number: bool,
+    ) -> Result<(ArrowReaderMetadata, bool)> {
+        let missing_ids = metadata
+            .schema()
+            .fields()
+            .first()
+            .is_some_and(|field| !field.metadata().contains_key(PARQUET_FIELD_ID_META_KEY));
+        let positional = missing_ids && name_mapping.is_none();
+        let mut schema = coerce_list_layouts(metadata.schema());
+        if missing_ids {
+            schema = Some(crate::formats::arrow::assign_field_ids(
+                schema.unwrap_or_else(|| metadata.schema().clone()),
+                name_mapping,
+            )?);
+        }
+        if let Some(projection) = projected_schema
+            && let Some(coerced) = coerce_int96_timestamps(
+                schema.as_ref().unwrap_or(metadata.schema()),
+                projection,
+                metadata.parquet_schema(),
+            )?
+        {
+            schema = Some(coerced);
+        }
+        if schema.is_none() && !install_row_number {
+            return Ok((metadata, positional));
+        }
+        let mut options = ArrowReaderOptions::new()
+            .with_schema(schema.unwrap_or_else(|| metadata.schema().clone()));
+        if install_row_number {
+            let row_number = Field::new(RESERVED_COL_NAME_POS, DataType::Int64, false)
+                .with_metadata(HashMap::from([(
+                    PARQUET_FIELD_ID_META_KEY.to_string(),
+                    RESERVED_FIELD_ID_POS.to_string(),
+                )]))
+                .with_extension_type(RowNumber);
+            options = options.with_virtual_columns(vec![Arc::new(row_number)])?;
+        }
+        let configured = ArrowReaderMetadata::try_new(Arc::clone(metadata.metadata()), options)
+            .map_err(|error| {
+                Error::new(
+                    ErrorKind::Unexpected,
+                    "Failed to configure Parquet reader metadata",
+                )
+                .with_source(error)
+            })?;
+        Ok((configured, positional))
+    }
+
     /// Opens a Parquet file and loads its metadata, wrapping the reader with
     /// [`CountingFileRead`] so all I/O is accumulated into `bytes_read`.
     pub(crate) async fn open_parquet_file(
@@ -1134,7 +1106,8 @@ impl ArrowReader {
         .await
     }
 
-    async fn build_parquet_reader(
+    /// Opens a Parquet reader and loads its footer using the supplied I/O and decryption options.
+    pub async fn build_parquet_reader(
         parquet_reader: Box<dyn FileRead>,
         file_size_in_bytes: u64,
         parquet_read_options: ParquetReadOptions,

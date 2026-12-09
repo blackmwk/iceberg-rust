@@ -16,11 +16,13 @@
 // under the License.
 
 //! Pluggable File Format API for reading and writing Iceberg data and delete files.
+//!
+//! Applications register models from `iceberg-format-parquet` and `iceberg-format-avro`
+//! with a [`FormatModelRegistry`]. Core Parquet table scans also work with an empty registry.
 
-mod arrow_utils;
-mod avro;
+/// Shared Arrow operations for implementing format models.
+pub mod arrow;
 mod model;
-mod parquet;
 mod read;
 mod registry;
 mod write;
@@ -28,13 +30,12 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use avro::AvroFormatModel;
 pub use model::FormatModel;
-pub use parquet::ParquetFormatModel;
 pub use read::{BoxBatchStream, FormatReadBuilder, ReadBuilder};
 pub use registry::FormatModelRegistry;
 pub use write::{
     DataWriteBuilder, DataWriter, EqualityDeleteWriteBuilder, EqualityDeleteWriter, FileAppender,
     FormatFileWriter, FormatFileWriterBuilder, FormatWriteBuilder, ModelWriteBuilder,
-    PositionDeleteWriteBuilder, PositionDeleteWriter,
+    PositionDeleteWriteBuilder, PositionDeleteWriter, ensure_output_writable,
+    resolve_encryption_key_metadata,
 };

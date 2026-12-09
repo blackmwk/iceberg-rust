@@ -24,22 +24,82 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_schema::ArrowError;
-use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ArrowPredicateFn, RowFilter, RowSelection};
+use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
 use parquet::file::metadata::ParquetMetaData;
 use parquet::schema::types::SchemaDescriptor;
 
-use super::{ArrowReader, PredicateConverter};
+use super::{
+    ArrowFileReader, ArrowReader, ArrowReaderOptions, PredicateConverter,
+    residual_for_missing_fields_with_constants,
+};
 use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
 use crate::error::{Result, invalid_data};
 use crate::expr::BoundPredicate;
 use crate::expr::visitors::bound_predicate_visitor::visit;
 use crate::expr::visitors::page_index_evaluator::PageIndexEvaluator;
 use crate::expr::visitors::row_group_metrics_evaluator::RowGroupMetricsEvaluator;
-use crate::spec::{NestedFieldRef, Schema, Type, prune_columns};
+use crate::spec::{Literal, NestedFieldRef, Schema, Type, prune_columns};
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
+    /// Applies an Iceberg predicate and prunes the candidate Parquet row groups and pages.
+    pub fn apply_parquet_predicate(
+        mut builder: ParquetRecordBatchStreamBuilder<ArrowFileReader>,
+        predicate: BoundPredicate,
+        schema: &Schema,
+        constants: &HashMap<i32, Literal>,
+        positional: bool,
+        mut row_groups: Option<Vec<usize>>,
+        options: &ArrowReaderOptions,
+    ) -> Result<ParquetRecordBatchStreamBuilder<ArrowFileReader>> {
+        let predicate = predicate.rewrite_not();
+        let (ids, field_map) = Self::build_field_id_set_and_map(
+            builder.parquet_schema(),
+            builder.schema(),
+            &predicate,
+            positional,
+        )?;
+        let predicate = residual_for_missing_fields_with_constants(
+            predicate, &ids, &field_map, schema, constants,
+        )?;
+        let filter = Self::get_row_filter(
+            &predicate,
+            builder.parquet_schema(),
+            &ids,
+            &field_map,
+            schema,
+        )?;
+        builder = builder.with_row_filter(filter);
+        if options.row_group_filtering_enabled() {
+            let candidates = row_groups
+                .take()
+                .unwrap_or_else(|| (0..builder.metadata().num_row_groups()).collect());
+            row_groups = Some(Self::get_selected_row_group_indices(
+                &predicate,
+                builder.metadata(),
+                &field_map,
+                schema,
+                &candidates,
+            )?);
+        }
+        if options.row_selection_enabled()
+            && let Some(selection) = Self::get_row_selection_for_filter_predicate(
+                &predicate,
+                builder.metadata(),
+                &row_groups,
+                &field_map,
+                schema,
+            )?
+        {
+            builder = builder.with_row_selection(selection);
+        }
+        if let Some(groups) = row_groups {
+            builder = builder.with_row_groups(groups);
+        }
+        Ok(builder)
+    }
+
     pub(crate) fn get_row_filter(
         predicates: &BoundPredicate,
         parquet_schema: &SchemaDescriptor,
@@ -213,7 +273,7 @@ impl ArrowReader {
     /// each midpoint falls in exactly one task. This matches parquet-mr's `BlockMetaData`
     /// midpoint semantics. For a whole-file task (`start=0, length=fileSize`, as iceberg-rust's
     /// own planner emits) every midpoint lies in range, so all row groups are selected.
-    pub(crate) fn filter_row_groups_by_byte_range(
+    pub fn filter_row_groups_by_byte_range(
         parquet_metadata: &Arc<ParquetMetaData>,
         start: u64,
         length: u64,

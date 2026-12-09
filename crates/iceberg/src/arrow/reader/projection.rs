@@ -69,7 +69,8 @@ impl ArrowReader {
         Ok((iceberg_field_ids, field_id_map))
     }
 
-    pub(crate) fn get_arrow_projection_mask(
+    /// Selects Parquet leaves for projected Iceberg field IDs.
+    pub fn get_arrow_projection_mask(
         field_ids: &[i32],
         iceberg_schema_of_task: &Schema,
         parquet_schema: &SchemaDescriptor,

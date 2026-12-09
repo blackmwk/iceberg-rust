@@ -1,0 +1,17 @@
+pub mod iceberg_format_parquet
+pub struct iceberg_format_parquet::ParquetFormatModel
+impl iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::new() -> Self
+impl core::clone::Clone for iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::clone(&self) -> iceberg_format_parquet::ParquetFormatModel
+impl core::default::Default for iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::default() -> iceberg_format_parquet::ParquetFormatModel
+impl core::fmt::Debug for iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::formats::model::FormatModel for iceberg_format_parquet::ParquetFormatModel
+pub type iceberg_format_parquet::ParquetFormatModel::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg_format_parquet::ParquetFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub fn iceberg_format_parquet::ParquetFormatModel::format(&self) -> iceberg::spec::manifest::data_file::DataFileFormat
+pub fn iceberg_format_parquet::ParquetFormatModel::read_builder(&self, input_file: iceberg::io::file_io::InputFile) -> iceberg::formats::read::ReadBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub fn iceberg_format_parquet::ParquetFormatModel::supports_native_scan(&self) -> bool
+pub fn iceberg_format_parquet::ParquetFormatModel::write_builder(&self, output_file: iceberg::io::file_io::OutputFile) -> iceberg::formats::write::ModelWriteBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>

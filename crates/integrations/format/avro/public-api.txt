@@ -1,0 +1,16 @@
+pub mod iceberg_format_avro
+pub struct iceberg_format_avro::AvroFormatModel
+impl iceberg_format_avro::AvroFormatModel
+pub fn iceberg_format_avro::AvroFormatModel::new() -> Self
+impl core::clone::Clone for iceberg_format_avro::AvroFormatModel
+pub fn iceberg_format_avro::AvroFormatModel::clone(&self) -> iceberg_format_avro::AvroFormatModel
+impl core::default::Default for iceberg_format_avro::AvroFormatModel
+pub fn iceberg_format_avro::AvroFormatModel::default() -> iceberg_format_avro::AvroFormatModel
+impl core::fmt::Debug for iceberg_format_avro::AvroFormatModel
+pub fn iceberg_format_avro::AvroFormatModel::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::formats::model::FormatModel for iceberg_format_avro::AvroFormatModel
+pub type iceberg_format_avro::AvroFormatModel::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg_format_avro::AvroFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub fn iceberg_format_avro::AvroFormatModel::format(&self) -> iceberg::spec::manifest::data_file::DataFileFormat
+pub fn iceberg_format_avro::AvroFormatModel::read_builder(&self, input_file: iceberg::io::file_io::InputFile) -> iceberg::formats::read::ReadBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub fn iceberg_format_avro::AvroFormatModel::write_builder(&self, output_file: iceberg::io::file_io::OutputFile) -> iceberg::formats::write::ModelWriteBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>

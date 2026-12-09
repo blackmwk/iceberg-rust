@@ -3037,18 +3037,51 @@ dependencies = [
 ]
 
 [[package]]
-name = "iceberg-integration-tests"
+name = "iceberg-format-avro"
+version = "0.10.1"
+dependencies = [
+ "arrow-array",
+ "arrow-avro",
+ "arrow-schema",
+ "async-trait",
+ "bytes",
+ "futures",
+ "iceberg",
+ "rand 0.9.5",
+ "serde_json",
+]
+
+[[package]]
+name = "iceberg-format-parquet"
 version = "0.10.1"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "async-trait",
+ "futures",
+ "iceberg",
+ "parquet",
+]
+
+[[package]]
+name = "iceberg-integration-tests"
+version = "0.10.1"
+dependencies = [
+ "arrow-array",
+ "arrow-avro",
+ "arrow-schema",
+ "arrow-select",
  "futures",
  "iceberg",
  "iceberg-catalog-rest",
+ "iceberg-format-avro",
+ "iceberg-format-parquet",
  "iceberg-storage-opendal",
  "iceberg_test_utils",
  "ordered-float 2.10.1",
  "parquet",
+ "rstest",
+ "tempfile",
  "tokio",
  "uuid",
 ]

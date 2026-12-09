@@ -24,8 +24,8 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef as ArrowSchemaRef;
 
 use super::{
-    AvroFormatModel, DataWriteBuilder, EqualityDeleteWriteBuilder, FormatModel, ModelWriteBuilder,
-    ParquetFormatModel, PositionDeleteWriteBuilder, ReadBuilder,
+    DataWriteBuilder, EqualityDeleteWriteBuilder, FormatModel, ModelWriteBuilder,
+    PositionDeleteWriteBuilder, ReadBuilder,
 };
 use crate::error::invalid_data;
 use crate::io::{InputFile, OutputFile};
@@ -36,6 +36,7 @@ struct RegisteredModel {
     data_type_name: &'static str,
     schema_type_id: TypeId,
     schema_type_name: &'static str,
+    supports_native_scan: bool,
     model: Arc<dyn Any + Send + Sync>,
 }
 
@@ -48,65 +49,38 @@ impl fmt::Debug for RegisteredModel {
     }
 }
 
-static BUILTIN_PARQUET_ARROW_MODEL: LazyLock<Arc<dyn FormatModel<RecordBatch, ArrowSchemaRef>>> =
-    LazyLock::new(|| Arc::new(ParquetFormatModel::new()));
+static DEFAULT_REGISTRY: LazyLock<FormatModelRegistry> = LazyLock::new(FormatModelRegistry::new);
 
-static BUILTIN_AVRO_ARROW_MODEL: LazyLock<Arc<dyn FormatModel<RecordBatch, ArrowSchemaRef>>> =
-    LazyLock::new(|| Arc::new(AvroFormatModel::new()));
-
-static DEFAULT_REGISTRY: LazyLock<FormatModelRegistry> =
-    LazyLock::new(FormatModelRegistry::with_builtin);
-
-/// Registry mapping `(DataFileFormat, D)` pairs to [`FormatModel<D, S>`] implementations.
-#[derive(Clone, Debug)]
+/// Registry mapping `(DataFileFormat, D)` pairs to [`FormatModel`] implementations.
+#[derive(Clone, Debug, Default)]
 pub struct FormatModelRegistry {
     models: Arc<RwLock<HashMap<(DataFileFormat, TypeId), RegisteredModel>>>,
-}
-
-impl Default for FormatModelRegistry {
-    fn default() -> Self {
-        Self::with_builtin()
-    }
 }
 
 impl FormatModelRegistry {
     /// Creates an empty [`FormatModelRegistry`] with no registered models.
     pub fn new() -> Self {
-        Self {
-            models: Arc::new(RwLock::new(HashMap::new())),
-        }
+        Self::default()
     }
 
-    /// Creates a [`FormatModelRegistry`] pre-populated with built-in Arrow models
-    /// for Parquet and Avro.
-    pub fn with_builtin() -> Self {
-        let registry = Self::new();
-        registry
-            .register(Arc::clone(&*BUILTIN_PARQUET_ARROW_MODEL))
-            .expect("built-in Parquet format model registration must succeed");
-        registry
-            .register(Arc::clone(&*BUILTIN_AVRO_ARROW_MODEL))
-            .expect("built-in Avro format model registration must succeed");
-        registry
-    }
-
-    /// Returns a reference to the shared built-in [`FormatModelRegistry`].
+    /// Returns the process-wide registry used by default by tables and writers.
     pub fn default_registry() -> &'static Self {
         &DEFAULT_REGISTRY
     }
 
-    /// Registers a [`FormatModel<D, S>`].
+    /// Registers a [`FormatModel`].
     ///
     /// # Errors
     ///
     /// Returns [`ErrorKind::DataInvalid`] if a model is already registered for
     /// `(model.format(), TypeId::of::<D>())`.
-    pub fn register<D, S>(&self, model: Arc<dyn FormatModel<D, S>>) -> Result<()>
+    pub fn register<D, S>(&self, model: Arc<dyn FormatModel<Data = D, Schema = S>>) -> Result<()>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
         let format = model.format();
+        let supports_native_scan = model.supports_native_scan();
         let key = (format, TypeId::of::<D>());
         let mut guard = self
             .models
@@ -124,18 +98,22 @@ impl FormatModelRegistry {
             data_type_name: type_name::<D>(),
             schema_type_id: TypeId::of::<S>(),
             schema_type_name: type_name::<S>(),
+            supports_native_scan,
             model: Arc::new(model),
         });
         Ok(())
     }
 
-    /// Looks up the [`FormatModel<D, S>`] registered for `format` and `D`.
+    /// Looks up the [`FormatModel`] registered for `format` and `D`.
     ///
     /// # Errors
     ///
     /// Returns [`ErrorKind::FeatureUnsupported`] if no model is registered for `(format, D)`,
     /// or [`ErrorKind::DataInvalid`] if the registered model expects a different engine schema `S`.
-    pub fn model<D, S>(&self, format: DataFileFormat) -> Result<Arc<dyn FormatModel<D, S>>>
+    pub fn model<D, S>(
+        &self,
+        format: DataFileFormat,
+    ) -> Result<Arc<dyn FormatModel<Data = D, Schema = S>>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
@@ -164,7 +142,7 @@ impl FormatModelRegistry {
         }
         entry
             .model
-            .downcast_ref::<Arc<dyn FormatModel<D, S>>>()
+            .downcast_ref::<Arc<dyn FormatModel<Data = D, Schema = S>>>()
             .cloned()
             .ok_or_else(|| {
                 Error::new(
@@ -248,8 +226,13 @@ impl FormatModelRegistry {
         ))
     }
 
-    pub(crate) fn is_builtin_parquet_arrow(&self) -> bool {
-        self.model::<RecordBatch, ArrowSchemaRef>(DataFileFormat::Parquet)
-            .is_ok_and(|m| Arc::ptr_eq(&m, &*BUILTIN_PARQUET_ARROW_MODEL))
+    pub(crate) fn use_native_parquet_scan(&self) -> bool {
+        self.models
+            .read()
+            .expect("FormatModelRegistry lock poisoned")
+            .get(&(DataFileFormat::Parquet, TypeId::of::<RecordBatch>()))
+            .is_none_or(|entry| {
+                entry.schema_type_id == TypeId::of::<ArrowSchemaRef>() && entry.supports_native_scan
+            })
     }
 }

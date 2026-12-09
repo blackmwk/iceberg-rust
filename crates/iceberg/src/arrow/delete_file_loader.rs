@@ -92,7 +92,7 @@ impl BasicDeleteFileLoader {
         task: &FileScanTaskDeleteFile,
     ) -> Result<ArrowRecordBatchStream> {
         if task.file_format() == DataFileFormat::Parquet
-            && self.format_model_registry.is_builtin_parquet_arrow()
+            && self.format_model_registry.use_native_parquet_scan()
         {
             return self
                 .parquet_to_batch_stream(

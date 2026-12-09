@@ -77,7 +77,7 @@ fn field_with_id(
 /// Matches Java's `PartitionUtil.constantsMap()` which filters `if (field.transform().isIdentity())`.
 ///
 /// # References
-/// - Spec: https://iceberg.apache.org/spec/#column-projection
+/// - [Iceberg column projection](https://iceberg.apache.org/spec/#column-projection)
 /// - Java: core/src/main/java/org/apache/iceberg/util/PartitionUtil.java:constantsMap()
 pub(crate) fn constants_map(
     partition_spec: &PartitionSpec,
@@ -866,11 +866,11 @@ impl RecordBatchTransformerBuilder {
 /// partition metadata, so actual `id` values must be read from the data file.
 ///
 /// # References
-/// - Spec: https://iceberg.apache.org/spec/#column-projection
+/// - [Iceberg column projection](https://iceberg.apache.org/spec/#column-projection)
 /// - Java: parquet/src/main/java/org/apache/iceberg/parquet/ReadConf.java (field ID resolution)
 /// - Java: core/src/main/java/org/apache/iceberg/util/PartitionUtil.java (partition constants)
 #[derive(Debug)]
-pub(crate) struct RecordBatchTransformer {
+pub struct RecordBatchTransformer {
     snapshot_schema: Arc<IcebergSchema>,
     projected_iceberg_field_ids: Vec<i32>,
     // Unified map of all per-file constant columns (metadata, identity partition, _partition struct).
@@ -887,10 +887,8 @@ pub(crate) struct RecordBatchTransformer {
 }
 
 impl RecordBatchTransformer {
-    pub(crate) fn process_record_batch(
-        &mut self,
-        record_batch: RecordBatch,
-    ) -> Result<RecordBatch> {
+    /// Applies the projection and schema evolution rules to a decoded batch.
+    pub fn process_record_batch(&mut self, record_batch: RecordBatch) -> Result<RecordBatch> {
         Ok(match &self.batch_transform {
             Some(BatchTransform::PassThrough) => record_batch,
             Some(BatchTransform::Modify {
