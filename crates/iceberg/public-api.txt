@@ -71,6 +71,7 @@ pub struct iceberg::arrow::ArrowReaderBuilder
 impl iceberg::arrow::ArrowReaderBuilder
 pub fn iceberg::arrow::ArrowReaderBuilder::build(self) -> iceberg::arrow::ArrowReader
 pub fn iceberg::arrow::ArrowReaderBuilder::new(file_io: iceberg::io::FileIO, runtime: iceberg::Runtime) -> Self
+pub fn iceberg::arrow::ArrowReaderBuilder::with_format_model_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
 pub fn iceberg::arrow::ArrowReaderBuilder::with_options(self, options: iceberg::arrow::ArrowReaderOptions) -> Self
 pub fn iceberg::arrow::ArrowReaderBuilder::with_parquet_options(self, options: iceberg::arrow::ParquetReadOptions) -> Self
 pub struct iceberg::arrow::ArrowReaderOptions
@@ -769,6 +770,230 @@ pub type iceberg::expr::UnaryExpression<T>::Bound = iceberg::expr::UnaryExpressi
 pub fn iceberg::expr::UnaryExpression<T>::bind(&self, schema: iceberg::spec::SchemaRef, case_sensitive: bool) -> iceberg::Result<Self::Bound>
 pub type iceberg::expr::BoundTerm = iceberg::expr::BoundReference
 pub type iceberg::expr::Term = iceberg::expr::Reference
+pub mod iceberg::formats
+pub struct iceberg::formats::AvroFormatModel
+impl iceberg::formats::AvroFormatModel
+pub fn iceberg::formats::AvroFormatModel::new() -> Self
+impl core::clone::Clone for iceberg::formats::AvroFormatModel
+pub fn iceberg::formats::AvroFormatModel::clone(&self) -> iceberg::formats::AvroFormatModel
+impl core::default::Default for iceberg::formats::AvroFormatModel
+pub fn iceberg::formats::AvroFormatModel::default() -> iceberg::formats::AvroFormatModel
+impl core::fmt::Debug for iceberg::formats::AvroFormatModel
+pub fn iceberg::formats::AvroFormatModel::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::formats::FormatModel<arrow_array::record_batch::RecordBatch, alloc::sync::Arc<arrow_schema::schema::Schema>> for iceberg::formats::AvroFormatModel
+pub fn iceberg::formats::AvroFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::AvroFormatModel::read_builder(&self, input_file: iceberg::io::InputFile) -> iceberg::formats::ReadBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub fn iceberg::formats::AvroFormatModel::write_builder(&self, output_file: iceberg::io::OutputFile) -> iceberg::formats::ModelWriteBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub struct iceberg::formats::DataWriteBuilder<D, S>
+impl<D, S> iceberg::formats::DataWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub async fn iceberg::formats::DataWriteBuilder<D, S>::build(self) -> iceberg::Result<iceberg::formats::DataWriter<D>>
+pub fn iceberg::formats::DataWriteBuilder<D, S>::engine_schema(self, schema: S) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::key_metadata(self, key_metadata: iceberg::encryption::StandardKeyMetadata) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::meta(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::meta_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::DataWriteBuilder<D, S>::overwrite(self) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::partition(self, partition: iceberg::spec::Struct) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::schema(self, schema: iceberg::spec::SchemaRef) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::DataWriteBuilder<D, S>::sort_order(self, sort_order: iceberg::spec::SortOrder) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::spec(self, spec: iceberg::spec::PartitionSpec) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::with_aad_prefix(self, aad_prefix: impl core::convert::Into<alloc::boxed::Box<[u8]>>) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::with_file_encryption_key(self, encryption_key: iceberg::encryption::SecureKey) -> Self
+impl<D, S> core::fmt::Debug for iceberg::formats::DataWriteBuilder<D, S>
+pub fn iceberg::formats::DataWriteBuilder<D, S>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::DataWriter<D: core::marker::Send + 'static>
+impl<D: core::marker::Send + 'static> iceberg::formats::DataWriter<D>
+pub async fn iceberg::formats::DataWriter<D>::close(self) -> iceberg::Result<iceberg::spec::DataFile>
+pub fn iceberg::formats::DataWriter<D>::current_row_num(&self) -> usize
+pub fn iceberg::formats::DataWriter<D>::current_written_size(&self) -> usize
+pub async fn iceberg::formats::DataWriter<D>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D: core::marker::Send + 'static> core::fmt::Debug for iceberg::formats::DataWriter<D>
+pub fn iceberg::formats::DataWriter<D>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::EqualityDeleteWriteBuilder<D, S>
+impl<D, S> iceberg::formats::EqualityDeleteWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub async fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::build(self) -> iceberg::Result<iceberg::formats::EqualityDeleteWriter<D>>
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::engine_schema(self, schema: S) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::equality_field_ids(self, field_ids: impl core::iter::traits::collect::IntoIterator<Item = i32>) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::key_metadata(self, key_metadata: iceberg::encryption::StandardKeyMetadata) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::meta(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::meta_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::overwrite(self) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::partition(self, partition: iceberg::spec::Struct) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::schema(self, schema: iceberg::spec::SchemaRef) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::sort_order(self, sort_order: iceberg::spec::SortOrder) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::spec(self, spec: iceberg::spec::PartitionSpec) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::with_aad_prefix(self, aad_prefix: impl core::convert::Into<alloc::boxed::Box<[u8]>>) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::with_file_encryption_key(self, encryption_key: iceberg::encryption::SecureKey) -> Self
+impl<D, S> core::fmt::Debug for iceberg::formats::EqualityDeleteWriteBuilder<D, S>
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::EqualityDeleteWriter<D: core::marker::Send + 'static>
+impl<D: core::marker::Send + 'static> iceberg::formats::EqualityDeleteWriter<D>
+pub async fn iceberg::formats::EqualityDeleteWriter<D>::close(self) -> iceberg::Result<iceberg::spec::DataFile>
+pub fn iceberg::formats::EqualityDeleteWriter<D>::current_row_num(&self) -> usize
+pub fn iceberg::formats::EqualityDeleteWriter<D>::current_written_size(&self) -> usize
+pub async fn iceberg::formats::EqualityDeleteWriter<D>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D: core::marker::Send + 'static> core::fmt::Debug for iceberg::formats::EqualityDeleteWriter<D>
+pub fn iceberg::formats::EqualityDeleteWriter<D>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::FormatFileWriter
+impl core::fmt::Debug for iceberg::formats::FormatFileWriter
+pub fn iceberg::formats::FormatFileWriter::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::writer::CurrentFileStatus for iceberg::formats::FormatFileWriter
+pub fn iceberg::formats::FormatFileWriter::current_file_path(&self) -> alloc::string::String
+pub fn iceberg::formats::FormatFileWriter::current_row_num(&self) -> usize
+pub fn iceberg::formats::FormatFileWriter::current_written_size(&self) -> usize
+impl iceberg::writer::file_writer::FileWriter for iceberg::formats::FormatFileWriter
+pub async fn iceberg::formats::FormatFileWriter::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFileBuilder>>
+pub async fn iceberg::formats::FormatFileWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
+pub struct iceberg::formats::FormatFileWriterBuilder
+impl iceberg::formats::FormatFileWriterBuilder
+pub fn iceberg::formats::FormatFileWriterBuilder::new(format: iceberg::spec::DataFileFormat, schema: iceberg::spec::SchemaRef) -> Self
+pub fn iceberg::formats::FormatFileWriterBuilder::with_content(self, content: iceberg::spec::DataContentType) -> Self
+pub fn iceberg::formats::FormatFileWriterBuilder::with_encryption_manager(self, encryption_manager: alloc::sync::Arc<iceberg::encryption::EncryptionManager>) -> Self
+pub fn iceberg::formats::FormatFileWriterBuilder::with_engine_schema(self, engine_schema: arrow_schema::schema::SchemaRef) -> Self
+pub fn iceberg::formats::FormatFileWriterBuilder::with_meta(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::FormatFileWriterBuilder::with_overwrite(self, overwrite: bool) -> Self
+pub fn iceberg::formats::FormatFileWriterBuilder::with_properties<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::FormatFileWriterBuilder::with_property(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::FormatFileWriterBuilder::with_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
+impl core::clone::Clone for iceberg::formats::FormatFileWriterBuilder
+pub fn iceberg::formats::FormatFileWriterBuilder::clone(&self) -> iceberg::formats::FormatFileWriterBuilder
+impl core::fmt::Debug for iceberg::formats::FormatFileWriterBuilder
+pub fn iceberg::formats::FormatFileWriterBuilder::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::writer::file_writer::FileWriterBuilder for iceberg::formats::FormatFileWriterBuilder
+pub type iceberg::formats::FormatFileWriterBuilder::R = iceberg::formats::FormatFileWriter
+pub async fn iceberg::formats::FormatFileWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> iceberg::Result<Self::R>
+pub struct iceberg::formats::FormatModelRegistry
+impl iceberg::formats::FormatModelRegistry
+pub fn iceberg::formats::FormatModelRegistry::data_write_builder<D, S>(&self, format: iceberg::spec::DataFileFormat, output_file: iceberg::io::OutputFile) -> iceberg::Result<iceberg::formats::DataWriteBuilder<D, S>> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::FormatModelRegistry::default_registry() -> &'static Self
+pub fn iceberg::formats::FormatModelRegistry::equality_delete_write_builder<D, S>(&self, format: iceberg::spec::DataFileFormat, output_file: iceberg::io::OutputFile) -> iceberg::Result<iceberg::formats::EqualityDeleteWriteBuilder<D, S>> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::FormatModelRegistry::model<D, S>(&self, format: iceberg::spec::DataFileFormat) -> iceberg::Result<alloc::sync::Arc<dyn iceberg::formats::FormatModel<D, S>>> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::FormatModelRegistry::new() -> Self
+pub fn iceberg::formats::FormatModelRegistry::position_delete_write_builder<D, S>(&self, format: iceberg::spec::DataFileFormat, output_file: iceberg::io::OutputFile) -> iceberg::Result<iceberg::formats::PositionDeleteWriteBuilder<D, S>> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::FormatModelRegistry::read_builder<D, S>(&self, format: iceberg::spec::DataFileFormat, input_file: iceberg::io::InputFile) -> iceberg::Result<iceberg::formats::ReadBuilder<D, S>> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::FormatModelRegistry::register<D, S>(&self, model: alloc::sync::Arc<dyn iceberg::formats::FormatModel<D, S>>) -> iceberg::Result<()> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::FormatModelRegistry::with_builtin() -> Self
+pub fn iceberg::formats::FormatModelRegistry::write_builder<D, S>(&self, format: iceberg::spec::DataFileFormat, output_file: iceberg::io::OutputFile) -> iceberg::Result<iceberg::formats::ModelWriteBuilder<D, S>> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+impl core::clone::Clone for iceberg::formats::FormatModelRegistry
+pub fn iceberg::formats::FormatModelRegistry::clone(&self) -> iceberg::formats::FormatModelRegistry
+impl core::default::Default for iceberg::formats::FormatModelRegistry
+pub fn iceberg::formats::FormatModelRegistry::default() -> Self
+impl core::fmt::Debug for iceberg::formats::FormatModelRegistry
+pub fn iceberg::formats::FormatModelRegistry::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::ModelWriteBuilder<D, S>
+impl<D, S> iceberg::formats::ModelWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub async fn iceberg::formats::ModelWriteBuilder<D, S>::build(self) -> iceberg::Result<alloc::boxed::Box<dyn iceberg::formats::FileAppender<D>>>
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::content(self, content: iceberg::spec::DataContentType) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::engine_schema(self, schema: S) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::key_metadata(self, key_metadata: iceberg::encryption::StandardKeyMetadata) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::meta(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::meta_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::new(inner: alloc::boxed::Box<dyn iceberg::formats::FormatWriteBuilder<D, S>>) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::overwrite(self) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::schema(self, schema: iceberg::spec::SchemaRef) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::with_aad_prefix(self, aad_prefix: impl core::convert::Into<alloc::boxed::Box<[u8]>>) -> Self
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::with_file_encryption_key(self, encryption_key: iceberg::encryption::SecureKey) -> Self
+impl<D, S> core::fmt::Debug for iceberg::formats::ModelWriteBuilder<D, S>
+pub fn iceberg::formats::ModelWriteBuilder<D, S>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::ParquetFormatModel
+impl iceberg::formats::ParquetFormatModel
+pub fn iceberg::formats::ParquetFormatModel::new() -> Self
+impl core::clone::Clone for iceberg::formats::ParquetFormatModel
+pub fn iceberg::formats::ParquetFormatModel::clone(&self) -> iceberg::formats::ParquetFormatModel
+impl core::default::Default for iceberg::formats::ParquetFormatModel
+pub fn iceberg::formats::ParquetFormatModel::default() -> iceberg::formats::ParquetFormatModel
+impl core::fmt::Debug for iceberg::formats::ParquetFormatModel
+pub fn iceberg::formats::ParquetFormatModel::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::formats::FormatModel<arrow_array::record_batch::RecordBatch, alloc::sync::Arc<arrow_schema::schema::Schema>> for iceberg::formats::ParquetFormatModel
+pub fn iceberg::formats::ParquetFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::ParquetFormatModel::read_builder(&self, input_file: iceberg::io::InputFile) -> iceberg::formats::ReadBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub fn iceberg::formats::ParquetFormatModel::write_builder(&self, output_file: iceberg::io::OutputFile) -> iceberg::formats::ModelWriteBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub struct iceberg::formats::PositionDeleteWriteBuilder<D, S>
+impl<D, S> iceberg::formats::PositionDeleteWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub async fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::build(self) -> iceberg::Result<iceberg::formats::PositionDeleteWriter<D>>
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::key_metadata(self, key_metadata: iceberg::encryption::StandardKeyMetadata) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::meta(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::meta_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::overwrite(self) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::partition(self, partition: iceberg::spec::Struct) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::spec(self, spec: iceberg::spec::PartitionSpec) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::with_aad_prefix(self, aad_prefix: impl core::convert::Into<alloc::boxed::Box<[u8]>>) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::with_file_encryption_key(self, encryption_key: iceberg::encryption::SecureKey) -> Self
+impl<D, S> core::fmt::Debug for iceberg::formats::PositionDeleteWriteBuilder<D, S>
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::PositionDeleteWriter<D: core::marker::Send + 'static>
+impl<D: core::marker::Send + 'static> iceberg::formats::PositionDeleteWriter<D>
+pub async fn iceberg::formats::PositionDeleteWriter<D>::close(self) -> iceberg::Result<iceberg::spec::DataFile>
+pub fn iceberg::formats::PositionDeleteWriter<D>::current_row_num(&self) -> usize
+pub fn iceberg::formats::PositionDeleteWriter<D>::current_written_size(&self) -> usize
+pub async fn iceberg::formats::PositionDeleteWriter<D>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D: core::marker::Send + 'static> core::fmt::Debug for iceberg::formats::PositionDeleteWriter<D>
+pub fn iceberg::formats::PositionDeleteWriter<D>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct iceberg::formats::ReadBuilder<D, S>
+impl<D, S> iceberg::formats::ReadBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::ReadBuilder<D, S>::batch_size(self, batch_size: usize) -> Self
+pub async fn iceberg::formats::ReadBuilder<D, S>::build(self) -> iceberg::Result<iceberg::formats::BoxBatchStream<D>>
+pub fn iceberg::formats::ReadBuilder<D, S>::case_sensitive(self, case_sensitive: bool) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::engine_projection(self, schema: S) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::filter(self, predicate: iceberg::expr::BoundPredicate) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::id_to_constant(self, constants: std::collections::hash::map::HashMap<i32, iceberg::spec::Literal>) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::new(inner: alloc::boxed::Box<dyn iceberg::formats::FormatReadBuilder<D, S>>) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::project(self, schema: iceberg::spec::SchemaRef) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
+pub fn iceberg::formats::ReadBuilder<D, S>::split(self, start: u64, length: u64) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::with_key_metadata(self, key_metadata: impl core::convert::Into<alloc::vec::Vec<u8>>) -> Self
+pub fn iceberg::formats::ReadBuilder<D, S>::with_name_mapping(self, name_mapping: alloc::sync::Arc<iceberg::spec::NameMapping>) -> Self
+impl<D, S> core::fmt::Debug for iceberg::formats::ReadBuilder<D, S>
+pub fn iceberg::formats::ReadBuilder<D, S>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub trait iceberg::formats::FileAppender<D: core::marker::Send + 'static>: core::marker::Send + 'static
+pub fn iceberg::formats::FileAppender::close<'async_trait>(self: alloc::boxed::Box<Self>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::spec::DataFileBuilder>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait
+pub fn iceberg::formats::FileAppender::current_row_num(&self) -> usize
+pub fn iceberg::formats::FileAppender::current_written_size(&self) -> usize
+pub fn iceberg::formats::FileAppender::write<'life0, 'life1, 'async_trait>(&'life0 mut self, data: &'life1 D) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait iceberg::formats::FormatModel<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static: core::fmt::Debug + core::marker::Send + core::marker::Sync + 'static
+pub fn iceberg::formats::FormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::FormatModel::read_builder(&self, input_file: iceberg::io::InputFile) -> iceberg::formats::ReadBuilder<D, S>
+pub fn iceberg::formats::FormatModel::write_builder(&self, output_file: iceberg::io::OutputFile) -> iceberg::formats::ModelWriteBuilder<D, S>
+impl iceberg::formats::FormatModel<arrow_array::record_batch::RecordBatch, alloc::sync::Arc<arrow_schema::schema::Schema>> for iceberg::formats::AvroFormatModel
+pub fn iceberg::formats::AvroFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::AvroFormatModel::read_builder(&self, input_file: iceberg::io::InputFile) -> iceberg::formats::ReadBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub fn iceberg::formats::AvroFormatModel::write_builder(&self, output_file: iceberg::io::OutputFile) -> iceberg::formats::ModelWriteBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+impl iceberg::formats::FormatModel<arrow_array::record_batch::RecordBatch, alloc::sync::Arc<arrow_schema::schema::Schema>> for iceberg::formats::ParquetFormatModel
+pub fn iceberg::formats::ParquetFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::ParquetFormatModel::read_builder(&self, input_file: iceberg::io::InputFile) -> iceberg::formats::ReadBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub fn iceberg::formats::ParquetFormatModel::write_builder(&self, output_file: iceberg::io::OutputFile) -> iceberg::formats::ModelWriteBuilder<arrow_array::record_batch::RecordBatch, arrow_schema::schema::SchemaRef>
+pub trait iceberg::formats::FormatReadBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static: core::marker::Send
+pub fn iceberg::formats::FormatReadBuilder::batch_size(&mut self, _batch_size: usize)
+pub fn iceberg::formats::FormatReadBuilder::build<'async_trait>(self: alloc::boxed::Box<Self>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::formats::BoxBatchStream<D>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait
+pub fn iceberg::formats::FormatReadBuilder::case_sensitive(&mut self, _case_sensitive: bool)
+pub fn iceberg::formats::FormatReadBuilder::engine_projection(&mut self, schema: S)
+pub fn iceberg::formats::FormatReadBuilder::filter(&mut self, _predicate: iceberg::expr::BoundPredicate)
+pub fn iceberg::formats::FormatReadBuilder::id_to_constant(&mut self, constants: std::collections::hash::map::HashMap<i32, iceberg::spec::Literal>)
+pub fn iceberg::formats::FormatReadBuilder::key_metadata(&mut self, key_metadata: alloc::vec::Vec<u8>)
+pub fn iceberg::formats::FormatReadBuilder::name_mapping(&mut self, name_mapping: alloc::sync::Arc<iceberg::spec::NameMapping>)
+pub fn iceberg::formats::FormatReadBuilder::project(&mut self, schema: iceberg::spec::SchemaRef)
+pub fn iceberg::formats::FormatReadBuilder::set(&mut self, _key: alloc::string::String, _value: alloc::string::String)
+pub fn iceberg::formats::FormatReadBuilder::split(&mut self, start: u64, length: u64)
+pub trait iceberg::formats::FormatWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static: core::marker::Send
+pub fn iceberg::formats::FormatWriteBuilder::aad_prefix(&mut self, aad_prefix: alloc::boxed::Box<[u8]>)
+pub fn iceberg::formats::FormatWriteBuilder::build<'async_trait>(self: alloc::boxed::Box<Self>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::boxed::Box<dyn iceberg::formats::FileAppender<D>>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait
+pub fn iceberg::formats::FormatWriteBuilder::content(&mut self, content: iceberg::spec::DataContentType)
+pub fn iceberg::formats::FormatWriteBuilder::engine_schema(&mut self, schema: S)
+pub fn iceberg::formats::FormatWriteBuilder::file_encryption_key(&mut self, encryption_key: iceberg::encryption::SecureKey)
+pub fn iceberg::formats::FormatWriteBuilder::key_metadata(&mut self, key_metadata: iceberg::encryption::StandardKeyMetadata)
+pub fn iceberg::formats::FormatWriteBuilder::meta(&mut self, _key: alloc::string::String, _value: alloc::string::String)
+pub fn iceberg::formats::FormatWriteBuilder::overwrite(&mut self)
+pub fn iceberg::formats::FormatWriteBuilder::schema(&mut self, schema: iceberg::spec::SchemaRef)
+pub fn iceberg::formats::FormatWriteBuilder::set(&mut self, _key: alloc::string::String, _value: alloc::string::String)
+pub type iceberg::formats::BoxBatchStream<D> = futures_core::stream::BoxStream<'static, iceberg::Result<D>>
 pub mod iceberg::inspect
 pub enum iceberg::inspect::MetadataTableType
 pub iceberg::inspect::MetadataTableType::History
@@ -1555,6 +1780,7 @@ pub fn iceberg::scan::TableScanBuilder<'a>::with_case_sensitive(self, case_sensi
 pub fn iceberg::scan::TableScanBuilder<'a>::with_column_stats(self, column_names: impl core::iter::traits::collect::IntoIterator<Item = impl alloc::string::ToString>) -> Self
 pub fn iceberg::scan::TableScanBuilder<'a>::with_concurrency_limit(self, limit: usize) -> Self
 pub fn iceberg::scan::TableScanBuilder<'a>::with_filter(self, predicate: iceberg::expr::Predicate) -> Self
+pub fn iceberg::scan::TableScanBuilder<'a>::with_format_model_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
 pub fn iceberg::scan::TableScanBuilder<'a>::with_manifest_entry_concurrency_limit(self, limit: usize) -> Self
 pub type iceberg::scan::ArrowRecordBatchStream = futures_core::stream::BoxStream<'static, iceberg::Result<arrow_array::record_batch::RecordBatch>>
 pub type iceberg::scan::FileScanTaskStream = futures_core::stream::BoxStream<'static, iceberg::Result<iceberg::scan::FileScanTask>>
@@ -1712,6 +1938,8 @@ impl core::fmt::Debug for iceberg::spec::DataFileFormat
 pub fn iceberg::spec::DataFileFormat::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for iceberg::spec::DataFileFormat
 pub fn iceberg::spec::DataFileFormat::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for iceberg::spec::DataFileFormat
+pub fn iceberg::spec::DataFileFormat::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
 impl core::marker::Copy for iceberg::spec::DataFileFormat
 impl core::marker::StructuralPartialEq for iceberg::spec::DataFileFormat
 impl core::str::traits::FromStr for iceberg::spec::DataFileFormat
@@ -3506,6 +3734,7 @@ pub fn iceberg::table::Table::builder() -> iceberg::table::TableBuilder
 pub fn iceberg::table::Table::current_schema_ref(&self) -> iceberg::spec::SchemaRef
 pub fn iceberg::table::Table::encryption_manager(&self) -> core::option::Option<&alloc::sync::Arc<iceberg::encryption::EncryptionManager>>
 pub fn iceberg::table::Table::file_io(&self) -> &iceberg::io::FileIO
+pub fn iceberg::table::Table::format_model_registry(&self) -> &iceberg::formats::FormatModelRegistry
 pub fn iceberg::table::Table::identifier(&self) -> &iceberg::TableIdent
 pub fn iceberg::table::Table::inspect(&self) -> iceberg::inspect::MetadataTable<'_>
 pub fn iceberg::table::Table::manifest_list_reader(&self, snapshot: &iceberg::spec::SnapshotRef) -> iceberg::spec::ManifestListReader
@@ -3528,6 +3757,7 @@ pub fn iceberg::table::TableBuilder::build(self) -> iceberg::Result<iceberg::tab
 pub fn iceberg::table::TableBuilder::cache_size_bytes(self, cache_size_bytes: u64) -> Self
 pub fn iceberg::table::TableBuilder::disable_cache(self) -> Self
 pub fn iceberg::table::TableBuilder::file_io(self, file_io: iceberg::io::FileIO) -> Self
+pub fn iceberg::table::TableBuilder::format_model_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
 pub fn iceberg::table::TableBuilder::identifier(self, identifier: iceberg::TableIdent) -> Self
 pub fn iceberg::table::TableBuilder::kms_client(self, kms_client: alloc::sync::Arc<dyn iceberg::encryption::KeyManagementClient>) -> Self
 pub fn iceberg::table::TableBuilder::metadata<T: core::convert::Into<iceberg::spec::TableMetadataRef>>(self, metadata: T) -> Self
@@ -3771,12 +4001,18 @@ pub async fn iceberg::writer::file_writer::ParquetWriterBuilder::build(&self, ou
 pub trait iceberg::writer::file_writer::FileWriter<O>: core::marker::Send + iceberg::writer::CurrentFileStatus + 'static
 pub fn iceberg::writer::file_writer::FileWriter::close(self) -> impl core::future::future::Future<Output = iceberg::Result<O>> + core::marker::Send
 pub fn iceberg::writer::file_writer::FileWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> impl core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send
+impl iceberg::writer::file_writer::FileWriter for iceberg::formats::FormatFileWriter
+pub async fn iceberg::formats::FormatFileWriter::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFileBuilder>>
+pub async fn iceberg::formats::FormatFileWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
 impl iceberg::writer::file_writer::FileWriter for iceberg::writer::file_writer::ParquetWriter
 pub async fn iceberg::writer::file_writer::ParquetWriter::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFileBuilder>>
 pub async fn iceberg::writer::file_writer::ParquetWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
 pub trait iceberg::writer::file_writer::FileWriterBuilder<O>: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
 pub type iceberg::writer::file_writer::FileWriterBuilder::R: iceberg::writer::file_writer::FileWriter<O>
 pub fn iceberg::writer::file_writer::FileWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> impl core::future::future::Future<Output = iceberg::Result<Self::R>> + core::marker::Send
+impl iceberg::writer::file_writer::FileWriterBuilder for iceberg::formats::FormatFileWriterBuilder
+pub type iceberg::formats::FormatFileWriterBuilder::R = iceberg::formats::FormatFileWriter
+pub async fn iceberg::formats::FormatFileWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> iceberg::Result<Self::R>
 impl iceberg::writer::file_writer::FileWriterBuilder for iceberg::writer::file_writer::ParquetWriterBuilder
 pub type iceberg::writer::file_writer::ParquetWriterBuilder::R = iceberg::writer::file_writer::ParquetWriter
 pub async fn iceberg::writer::file_writer::ParquetWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> iceberg::Result<Self::R>
@@ -3814,6 +4050,10 @@ pub trait iceberg::writer::CurrentFileStatus
 pub fn iceberg::writer::CurrentFileStatus::current_file_path(&self) -> alloc::string::String
 pub fn iceberg::writer::CurrentFileStatus::current_row_num(&self) -> usize
 pub fn iceberg::writer::CurrentFileStatus::current_written_size(&self) -> usize
+impl iceberg::writer::CurrentFileStatus for iceberg::formats::FormatFileWriter
+pub fn iceberg::formats::FormatFileWriter::current_file_path(&self) -> alloc::string::String
+pub fn iceberg::formats::FormatFileWriter::current_row_num(&self) -> usize
+pub fn iceberg::formats::FormatFileWriter::current_written_size(&self) -> usize
 impl iceberg::writer::CurrentFileStatus for iceberg::writer::file_writer::ParquetWriter
 pub fn iceberg::writer::file_writer::ParquetWriter::current_file_path(&self) -> alloc::string::String
 pub fn iceberg::writer::file_writer::ParquetWriter::current_row_num(&self) -> usize

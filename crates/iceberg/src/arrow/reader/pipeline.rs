@@ -21,11 +21,15 @@
 //! of transformed Arrow `RecordBatch`es.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use arrow_schema::{DataType, Field};
+use arrow_array::cast::AsArray;
+use arrow_array::{BooleanArray, RecordBatch};
+use arrow_buffer::BooleanBuffer;
+use arrow_schema::{DataType, Field, SchemaRef as ArrowSchemaRef};
+use arrow_select::filter::filter_record_batch;
 use futures::{StreamExt, TryStreamExt};
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use parquet::arrow::{
@@ -33,7 +37,10 @@ use parquet::arrow::{
 };
 use parquet::encryption::decrypt::FileDecryptionProperties;
 
-use super::predicate_visitor::residual_for_missing_fields;
+use super::predicate_visitor::{
+    PredicateResult, build_batch_predicate_evaluator, collect_predicate_field_ids,
+    residual_for_missing_fields,
+};
 use super::row_lineage::synthesize_row_id_column;
 use super::{
     ArrowFileReader, ArrowReader, ParquetReadOptions, add_fallback_field_ids_to_arrow_schema,
@@ -42,7 +49,7 @@ use super::{
 use crate::arrow::build_partition_constant;
 use crate::arrow::caching_delete_file_loader::CachingDeleteFileLoader;
 use crate::arrow::int96::coerce_int96_timestamps;
-use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
+use crate::arrow::record_batch_transformer::{RecordBatchTransformerBuilder, constants_map};
 use crate::arrow::scan_metrics::{CountingFileRead, ScanMetrics, ScanResult};
 use crate::encryption::StandardKeyMetadata;
 use crate::error::{Result, invalid_data};
@@ -50,16 +57,18 @@ use crate::expr::BoundPredicate;
 use crate::expr::visitors::bloom_filter_evaluator::{
     BloomFilterEvaluator, ColumnBloomFilter, collect_bloom_filter_field_ids,
 };
+use crate::formats::FormatModelRegistry;
 use crate::io::{FileIO, FileMetadata, FileRead};
 use crate::metadata_columns::{
     RESERVED_COL_NAME_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_COL_NAME_POS,
     RESERVED_COL_NAME_ROW_ID, RESERVED_FIELD_ID_FILE,
     RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_PARTITION,
-    RESERVED_FIELD_ID_POS, RESERVED_FIELD_ID_ROW_ID, RESERVED_FIELD_ID_SPEC_ID, is_metadata_field,
+    RESERVED_FIELD_ID_POS, RESERVED_FIELD_ID_ROW_ID, RESERVED_FIELD_ID_SPEC_ID, get_metadata_field,
+    is_metadata_field,
 };
 use crate::runtime::Runtime;
 use crate::scan::{ArrowRecordBatchStream, FileScanTask, FileScanTaskStream};
-use crate::spec::{Datum, PartitionSpec, Struct};
+use crate::spec::{DataFileFormat, Datum, Literal, PartitionSpec, Schema, Struct};
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
@@ -85,6 +94,7 @@ impl ArrowReader {
             parquet_read_options: self.options.parquet_options().clone(),
             scan_metrics: scan_metrics.clone(),
             runtime: self.runtime,
+            format_model_registry: self.format_model_registry,
         };
 
         // Fast-path for single concurrency to avoid overhead of try_flatten_unordered
@@ -141,6 +151,7 @@ struct FileScanTaskReader {
     parquet_read_options: ParquetReadOptions,
     scan_metrics: ScanMetrics,
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
 }
 
 // Borrow an existing selection, or enumerate all groups for a whole-file scan.
@@ -159,6 +170,12 @@ impl FileScanTaskReader {
         // A known-empty data file contributes no rows, regardless of predicates or deletes.
         if task.record_count() == Some(0) {
             return Ok(Box::pin(futures::stream::empty()));
+        }
+
+        if task.data_file_format() != DataFileFormat::Parquet
+            || !self.format_model_registry.is_builtin_parquet_arrow()
+        {
+            return self.process_with_format_model(task).await;
         }
 
         let should_load_page_index = (self.row_selection_enabled && task.predicate().is_some())
@@ -833,6 +850,265 @@ impl FileScanTaskReader {
 
         Ok(result)
     }
+
+    async fn process_with_format_model(self, task: FileScanTask) -> Result<ArrowRecordBatchStream> {
+        let delete_filter_rx = self
+            .delete_file_loader
+            .load_deletes(task.deletes(), task.schema_ref());
+
+        let delete_filter = delete_filter_rx.await.unwrap()?;
+        let delete_predicate = delete_filter.build_equality_delete_predicate(&task).await?;
+        let final_predicate = match (task.predicate(), delete_predicate) {
+            (None, None) => None,
+            (Some(predicate), None) => Some(predicate.clone()),
+            (None, Some(predicate)) => Some(predicate),
+            (Some(filter_predicate), Some(delete_predicate)) => {
+                Some(filter_predicate.clone().and(delete_predicate))
+            }
+        }
+        .map(|p| p.rewrite_not());
+
+        let positional_delete_indexes = delete_filter.get_delete_vector(&task);
+        let project_pos = task.project_field_ids().contains(&RESERVED_FIELD_ID_POS);
+        let project_row_id = task.project_field_ids().contains(&RESERVED_FIELD_ID_ROW_ID);
+        let project_last_updated_seq = task
+            .project_field_ids()
+            .contains(&RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER);
+        let need_pos = project_pos
+            || positional_delete_indexes.is_some()
+            || (project_row_id && task.first_row_id().is_some());
+
+        let mut needed_data_ids: HashSet<i32> = task
+            .project_field_ids()
+            .iter()
+            .copied()
+            .filter(|id| !is_metadata_field(*id))
+            .collect();
+        if let Some(ref pred) = final_predicate {
+            for id in collect_predicate_field_ids(pred)? {
+                let root_id = task
+                    .schema()
+                    .accessor_by_field_id(id)
+                    .map(|acc| task.schema().as_struct().fields()[acc.position()].id)
+                    .unwrap_or(id);
+                needed_data_ids.insert(root_id);
+            }
+        }
+
+        let mut read_fields: Vec<_> = task
+            .schema()
+            .as_struct()
+            .fields()
+            .iter()
+            .filter(|f| needed_data_ids.contains(&f.id))
+            .cloned()
+            .collect();
+        if need_pos {
+            read_fields.push(get_metadata_field(RESERVED_FIELD_ID_POS)?.clone());
+        }
+        let read_schema = Arc::new(
+            Schema::builder()
+                .with_schema_id(task.schema().schema_id())
+                .with_fields(read_fields)
+                .build()?,
+        );
+
+        let input_file = self.file_io.new_input(task.data_file_path())?;
+        self.scan_metrics
+            .bytes_read_counter()
+            .fetch_add(task.file_size_in_bytes(), Ordering::Relaxed);
+
+        let mut read_builder = self
+            .format_model_registry
+            .read_builder::<RecordBatch, ArrowSchemaRef>(task.data_file_format(), input_file)?
+            .project(read_schema)
+            .case_sensitive(task.case_sensitive());
+
+        if task.start() != 0 || task.length() != 0 {
+            read_builder = read_builder.split(task.start(), task.length());
+        }
+        if let Some(ref pred) = final_predicate {
+            read_builder = read_builder.filter(pred.clone());
+        }
+        if let Some(bs) = self.batch_size {
+            read_builder = read_builder.batch_size(bs);
+        }
+        if let Some(nm) = task.name_mapping() {
+            read_builder = read_builder.with_name_mapping(Arc::clone(nm));
+        }
+        if let Some(km) = task.key_metadata() {
+            read_builder = read_builder.with_key_metadata(km.to_vec());
+        }
+        if let (Some(spec), Some(data)) = (task.partition_spec(), task.partition()) {
+            let part_consts: HashMap<i32, Literal> = constants_map(spec, data, task.schema())?
+                .into_iter()
+                .map(|(id, datum)| (id, Literal::Primitive(datum.literal().clone())))
+                .collect();
+            if !part_consts.is_empty() {
+                read_builder = read_builder.id_to_constant(part_consts);
+            }
+        }
+
+        let mut transformer_builder =
+            RecordBatchTransformerBuilder::new(task.schema_ref(), task.project_field_ids());
+        if task.project_field_ids().contains(&RESERVED_FIELD_ID_FILE) {
+            transformer_builder = transformer_builder.with_constant(
+                RESERVED_FIELD_ID_FILE,
+                Datum::string(task.data_file_path().to_string()),
+            );
+        }
+        if task
+            .project_field_ids()
+            .contains(&RESERVED_FIELD_ID_SPEC_ID)
+        {
+            let partition_spec = task
+                .partition_spec()
+                .ok_or_else(|| Error::new(ErrorKind::Unexpected, "Partition spec is missing"))?;
+            transformer_builder = transformer_builder.with_constant(
+                RESERVED_FIELD_ID_SPEC_ID,
+                Datum::int(partition_spec.spec_id()),
+            );
+        }
+        if project_last_updated_seq {
+            transformer_builder = match (task.first_row_id(), task.data_sequence_number()) {
+                (Some(_), Some(seq)) => transformer_builder.with_constant(
+                    RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
+                    Datum::long(seq),
+                ),
+                (None, _) => transformer_builder
+                    .with_null_metadata_column(RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER)?,
+                (Some(_), None) => {
+                    return Err(invalid_data!(
+                        "Data file {} has a first_row_id but no data sequence number",
+                        task.data_file_path()
+                    ));
+                }
+            };
+        }
+        if project_row_id {
+            transformer_builder = transformer_builder.with_virtual_field(RESERVED_FIELD_ID_ROW_ID);
+        }
+        if let (Some(partition_spec), Some(partition_data)) =
+            (task.partition_spec(), task.partition())
+        {
+            transformer_builder = transformer_builder
+                .with_partition(Arc::clone(partition_spec), partition_data.clone())?;
+        }
+        if project_pos {
+            transformer_builder = transformer_builder.with_virtual_field(RESERVED_FIELD_ID_POS);
+        }
+        if task
+            .project_field_ids()
+            .contains(&RESERVED_FIELD_ID_PARTITION)
+            && let Some(unified_type) = task.unified_partition_type()
+        {
+            let (spec, partition_data) = match (task.partition_spec(), task.partition()) {
+                (Some(spec), Some(data)) => (Arc::clone(spec), data.clone()),
+                _ if unified_type.fields().is_empty() => {
+                    (Arc::new(PartitionSpec::unpartition_spec()), Struct::empty())
+                }
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::Unexpected,
+                        "cannot build _partition column: unified partition type has fields \
+                         but the scan task is missing its partition spec or data",
+                    ));
+                }
+            };
+            let constant = build_partition_constant(unified_type, &spec, &partition_data)?;
+            transformer_builder = transformer_builder.with_partition_constant(constant);
+        }
+
+        let mut record_batch_transformer = transformer_builder.build();
+        let first_row_id = task.first_row_id();
+        let raw_stream = read_builder.build().await?;
+        let mut pred_eval: Option<(ArrowSchemaRef, Box<PredicateResult>)> = None;
+
+        let stream = raw_stream.map(move |batch_res| {
+            let mut batch = batch_res?;
+
+            if let Some(ref dv_mutex) = positional_delete_indexes
+                && batch.num_rows() > 0
+            {
+                let pos_idx = batch
+                    .schema_ref()
+                    .fields()
+                    .iter()
+                    .position(|f| {
+                        f.metadata()
+                            .get(PARQUET_FIELD_ID_META_KEY)
+                            .and_then(|v| v.parse::<i32>().ok())
+                            == Some(RESERVED_FIELD_ID_POS)
+                    })
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::Unexpected,
+                            "Missing _pos column required for positional delete filtering",
+                        )
+                    })?;
+                let pos_arr = batch
+                    .column(pos_idx)
+                    .as_primitive_opt::<arrow_array::types::Int64Type>()
+                    .ok_or_else(|| {
+                        Error::new(ErrorKind::Unexpected, "_pos column must be Int64")
+                    })?;
+                let dv = dv_mutex.lock().unwrap();
+                let keep = BooleanArray::new(
+                    BooleanBuffer::from_iter(
+                        pos_arr
+                            .values()
+                            .iter()
+                            .map(|&p| p < 0 || !dv.contains(p as u64)),
+                    ),
+                    None,
+                );
+                drop(dv);
+                batch = filter_record_batch(&batch, &keep)?;
+            }
+
+            if let Some(ref pred) = final_predicate
+                && batch.num_rows() > 0
+            {
+                let needs_rebuild = pred_eval
+                    .as_ref()
+                    .is_none_or(|(cached_schema, _)| cached_schema != batch.schema_ref());
+                if needs_rebuild {
+                    let mut field_id_map = HashMap::new();
+                    for (idx, field) in batch.schema_ref().fields().iter().enumerate() {
+                        if let Some(id) = field
+                            .metadata()
+                            .get(PARQUET_FIELD_ID_META_KEY)
+                            .and_then(|v| v.parse::<i32>().ok())
+                        {
+                            field_id_map.insert(id, idx);
+                        }
+                    }
+                    let pred_ids = collect_predicate_field_ids(pred)?;
+                    let residual = residual_for_missing_fields(
+                        pred.clone(),
+                        &pred_ids,
+                        &field_id_map,
+                        task.schema(),
+                        task.partition_spec().map(Arc::as_ref),
+                        task.partition(),
+                    )?;
+                    let eval = build_batch_predicate_evaluator(&residual, batch.schema_ref())?;
+                    pred_eval = Some((batch.schema(), eval));
+                }
+                let (_, eval) = pred_eval.as_mut().expect("evaluator built above");
+                let mask = eval(batch.clone())?;
+                batch = filter_record_batch(&batch, &mask)?;
+            }
+
+            if project_row_id {
+                batch = synthesize_row_id_column(batch, first_row_id)?;
+            }
+
+            record_batch_transformer.process_record_batch(batch)
+        });
+
+        Ok(Box::pin(stream))
+    }
 }
 
 impl ArrowReader {
@@ -885,7 +1161,9 @@ impl ArrowReader {
 
     /// Builds `ArrowReaderOptions`, adding `FileDecryptionProperties` when
     /// key metadata is present for Parquet Modular Encryption.
-    fn build_arrow_reader_options(key_metadata: Option<&[u8]>) -> Result<ArrowReaderOptions> {
+    pub(crate) fn build_arrow_reader_options(
+        key_metadata: Option<&[u8]>,
+    ) -> Result<ArrowReaderOptions> {
         match key_metadata {
             Some(km) => {
                 let standard_key_metadata = StandardKeyMetadata::decode(km)?;

@@ -28,9 +28,11 @@ use crate::arrow::reader::ParquetReadOptions;
 use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
 use crate::arrow::scan_metrics::ScanMetrics;
 use crate::arrow::schema::try_get_field_id_from_metadata;
+use crate::formats::FormatModelRegistry;
 use crate::io::FileIO;
 use crate::scan::{ArrowRecordBatchStream, FileScanTaskDeleteFile};
-use crate::spec::{Schema, SchemaRef, prune_columns};
+use crate::spec::{DataContentType, DataFileFormat, Schema, SchemaRef, prune_columns};
+use crate::writer::base_writer::position_delete_writer::position_delete_schema;
 use crate::{Error, ErrorKind, Result};
 
 /// Delete File Loader
@@ -51,19 +53,75 @@ pub trait DeleteFileLoader {
 pub(crate) struct BasicDeleteFileLoader {
     file_io: FileIO,
     scan_metrics: ScanMetrics,
+    format_model_registry: FormatModelRegistry,
 }
 
 #[allow(unused_variables)]
 impl BasicDeleteFileLoader {
+    #[cfg(test)]
     pub fn new(file_io: FileIO, scan_metrics: ScanMetrics) -> Self {
+        Self::new_with_registry(
+            file_io,
+            scan_metrics,
+            FormatModelRegistry::default_registry().clone(),
+        )
+    }
+
+    pub(crate) fn new_with_registry(
+        file_io: FileIO,
+        scan_metrics: ScanMetrics,
+        format_model_registry: FormatModelRegistry,
+    ) -> Self {
         BasicDeleteFileLoader {
             file_io,
             scan_metrics,
+            format_model_registry,
         }
     }
 
     pub(crate) fn file_io(&self) -> &FileIO {
         &self.file_io
+    }
+
+    pub(crate) fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
+    pub(crate) async fn read_raw_delete_stream(
+        &self,
+        task: &FileScanTaskDeleteFile,
+    ) -> Result<ArrowRecordBatchStream> {
+        if task.file_format() == DataFileFormat::Parquet
+            && self.format_model_registry.is_builtin_parquet_arrow()
+        {
+            return self
+                .parquet_to_batch_stream(
+                    task.file_path(),
+                    task.file_size_in_bytes(),
+                    task.key_metadata(),
+                )
+                .await;
+        }
+
+        let input_file = self.file_io.new_input(task.file_path())?;
+        let file_size = match task.file_size_in_bytes() {
+            Some(s) => s,
+            None => input_file.metadata().await?.size,
+        };
+        self.scan_metrics
+            .bytes_read_counter()
+            .fetch_add(file_size, std::sync::atomic::Ordering::Relaxed);
+
+        let mut builder = self
+            .format_model_registry
+            .read_builder::<RecordBatch, ArrowSchemaRef>(task.file_format(), input_file)?;
+        if task.file_type() == DataContentType::PositionDeletes {
+            builder = builder.project(position_delete_schema());
+        }
+        if let Some(km) = task.key_metadata() {
+            builder = builder.with_key_metadata(km.to_vec());
+        }
+        builder.build().await
     }
 
     /// Loads a RecordBatchStream for a given datafile.
@@ -336,13 +394,7 @@ impl DeleteFileLoader for BasicDeleteFileLoader {
         task: &FileScanTaskDeleteFile,
         schema: SchemaRef,
     ) -> Result<ArrowRecordBatchStream> {
-        let raw_batch_stream = self
-            .parquet_to_batch_stream(
-                task.file_path(),
-                task.file_size_in_bytes(),
-                task.key_metadata(),
-            )
-            .await?;
+        let raw_batch_stream = self.read_raw_delete_stream(task).await?;
 
         // For equality deletes, only evolve the columns holding the equality_ids.
         // For positional deletes (equality_ids is None), use all field IDs.

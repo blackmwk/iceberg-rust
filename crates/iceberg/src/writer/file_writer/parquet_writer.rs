@@ -136,7 +136,7 @@ impl ParquetWriterBuilder {
     }
 }
 
-fn parquet_compression(codec: CompressionCodec) -> Result<Compression> {
+pub(crate) fn parquet_compression(codec: CompressionCodec) -> Result<Compression> {
     let compression = match codec {
         CompressionCodec::None => Compression::UNCOMPRESSED,
         CompressionCodec::Snappy => Compression::SNAPPY,
@@ -714,7 +714,7 @@ impl ParquetWriter {
     }
 }
 
-fn resolve_writer_properties(
+pub(crate) fn resolve_writer_properties(
     writer_properties: WriterProperties,
     key_metadata: Option<&StandardKeyMetadata>,
 ) -> Result<WriterProperties> {
@@ -854,7 +854,7 @@ impl CurrentFileStatus for ParquetWriter {
 /// # NOTES
 ///
 /// We keep this wrapper been used inside only.
-struct AsyncFileWriter(Box<dyn FileWrite>);
+pub(crate) struct AsyncFileWriter(Box<dyn FileWrite>);
 
 impl AsyncFileWriter {
     /// Create a new `AsyncFileWriter` with the given writer.

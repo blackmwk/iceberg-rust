@@ -40,7 +40,7 @@ use crate::spec::{NestedFieldRef, Schema, Type, prune_columns};
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
-    pub(super) fn get_row_filter(
+    pub(crate) fn get_row_filter(
         predicates: &BoundPredicate,
         parquet_schema: &SchemaDescriptor,
         iceberg_field_ids: &HashSet<i32>,
@@ -62,7 +62,7 @@ impl ArrowReader {
 
         // The converter that converts `BoundPredicates` to `ArrowPredicates`
         let mut converter = PredicateConverter {
-            parquet_schema,
+            parquet_schema: Some(parquet_schema),
             column_map: field_id_map,
             column_indices: &column_indices,
         };
@@ -91,7 +91,7 @@ impl ArrowReader {
         Ok(RowFilter::new(vec![Box::new(arrow_predicate)]))
     }
 
-    pub(super) fn get_selected_row_group_indices(
+    pub(crate) fn get_selected_row_group_indices(
         predicate: &BoundPredicate,
         parquet_metadata: &Arc<ParquetMetaData>,
         field_id_map: &HashMap<i32, usize>,
@@ -133,7 +133,7 @@ impl ArrowReader {
     /// filtering and the Arrow row filter still apply the predicate.
     ///
     /// `Ok(Some(empty))` case means that all rows were filtered by the predicate - returning zero rows
-    pub(super) fn get_row_selection_for_filter_predicate(
+    pub(crate) fn get_row_selection_for_filter_predicate(
         predicate: &BoundPredicate,
         parquet_metadata: &Arc<ParquetMetaData>,
         selected_row_groups: &Option<Vec<usize>>,
@@ -213,7 +213,7 @@ impl ArrowReader {
     /// each midpoint falls in exactly one task. This matches parquet-mr's `BlockMetaData`
     /// midpoint semantics. For a whole-file task (`start=0, length=fileSize`, as iceberg-rust's
     /// own planner emits) every midpoint lies in range, so all row groups are selected.
-    pub(super) fn filter_row_groups_by_byte_range(
+    pub(crate) fn filter_row_groups_by_byte_range(
         parquet_metadata: &Arc<ParquetMetaData>,
         start: u64,
         length: u64,

@@ -43,7 +43,7 @@ use crate::spec::{
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
-    pub(super) fn build_field_id_set_and_map(
+    pub(crate) fn build_field_id_set_and_map(
         parquet_schema: &SchemaDescriptor,
         arrow_schema: &ArrowSchemaRef,
         predicate: &BoundPredicate,
@@ -69,7 +69,7 @@ impl ArrowReader {
         Ok((iceberg_field_ids, field_id_map))
     }
 
-    pub(super) fn get_arrow_projection_mask(
+    pub(crate) fn get_arrow_projection_mask(
         field_ids: &[i32],
         iceberg_schema_of_task: &Schema,
         parquet_schema: &SchemaDescriptor,
@@ -769,7 +769,7 @@ impl PresenceWalk<'_> {
 ///
 /// # Returns
 /// Arrow schema with field IDs assigned based on name mapping
-pub(super) fn apply_name_mapping_to_arrow_schema(
+pub(crate) fn apply_name_mapping_to_arrow_schema(
     arrow_schema: ArrowSchemaRef,
     name_mapping: &NameMapping,
 ) -> Result<Arc<ArrowSchema>> {
@@ -903,7 +903,7 @@ fn try_map_fields(
 /// nothing is allocated before the first change.
 ///
 /// Call this before name mapping and fallback IDs so nested IDs land on the rewritten fields.
-pub(super) fn coerce_list_layouts(arrow_schema: &ArrowSchemaRef) -> Option<ArrowSchemaRef> {
+pub(crate) fn coerce_list_layouts(arrow_schema: &ArrowSchemaRef) -> Option<ArrowSchemaRef> {
     let fields = coerce_list_layouts_in_fields(arrow_schema.fields())?;
     Some(Arc::new(ArrowSchema::new_with_metadata(
         fields,
@@ -962,7 +962,7 @@ fn coerce_list_layouts_or_share(field: &FieldRef) -> FieldRef {
 /// Why at schema level (not per-batch): Efficiency - avoids repeated schema modification.
 /// Why only top-level: Nested projection uses leaf column indices, not parent struct IDs.
 /// Why 1-indexed: Compatibility with iceberg-java's ParquetSchemaUtil.addFallbackIds().
-pub(super) fn add_fallback_field_ids_to_arrow_schema(
+pub(crate) fn add_fallback_field_ids_to_arrow_schema(
     arrow_schema: &ArrowSchemaRef,
 ) -> Arc<ArrowSchema> {
     debug_assert!(
