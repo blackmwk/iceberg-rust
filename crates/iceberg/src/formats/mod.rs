@@ -32,7 +32,7 @@ mod write;
 mod tests;
 
 pub use model::FormatModel;
-pub use read::{BoxBatchStream, FormatReadBuilder, ReadBuilder, Reader, ReaderBuilderContext};
+pub use read::{BoxBatchStream, FileReader, FormatReadBuilder, ReadBuilder, ReaderBuilderContext};
 pub use registry::FormatModelRegistry;
 pub use write::{
     DataWriteBuilder, DataWriter, EqualityDeleteWriteBuilder, EqualityDeleteWriter, FileAppender,

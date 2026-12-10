@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use futures::stream::BoxStream;
 use futures::{Future, Stream};
+use typed_builder::TypedBuilder;
 
 use super::dynamic::DynFormatReadBuilder;
 use crate::Result;
@@ -32,12 +33,12 @@ use crate::spec::{Literal, NameMapping, SchemaRef};
 pub type BoxBatchStream<D> = BoxStream<'static, Result<D>>;
 
 /// Stream of records or batches decoded from one file.
-pub trait Reader: Stream<Item = Result<Self::Data>> + Send + 'static {
+pub trait FileReader: Stream<Item = Result<Self::Data>> + Send + 'static {
     /// In-memory record or batch yielded by the stream.
     type Data: Send + 'static;
 }
 
-impl<D, R> Reader for R
+impl<D, R> FileReader for R
 where
     D: Send + 'static,
     R: Stream<Item = Result<D>> + Send + 'static,
@@ -46,48 +47,107 @@ where
 }
 
 /// Input file and options for one read.
+#[derive(TypedBuilder)]
+#[builder(field_defaults(setter(prefix = "with_")))]
 #[non_exhaustive]
 pub struct ReaderBuilderContext<S> {
-    /// File to read.
-    pub input_file: InputFile,
-    /// Byte range given as (start, length).
-    pub split: Option<(u64, u64)>,
-    /// Iceberg schema to project.
-    pub projected_schema: Option<SchemaRef>,
-    /// Engine schema to project.
-    pub engine_projection: Option<S>,
-    /// Whether field matching and predicate binding are case-sensitive.
-    pub case_sensitive: bool,
-    /// Best-effort pushdown predicate. Callers apply residuals for exact filtering.
-    pub filter: Option<BoundPredicate>,
-    /// Format-specific properties.
-    pub properties: HashMap<String, String>,
-    /// Target number of records per batch.
-    pub batch_size: Option<usize>,
-    /// Metadata-derived constant values keyed by Iceberg field ID.
-    pub id_to_constant: HashMap<i32, Literal>,
-    /// Field ID mapping for files without embedded IDs.
-    pub name_mapping: Option<Arc<NameMapping>>,
-    /// Encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decryption.
-    pub key_metadata: Option<Vec<u8>>,
+    input_file: InputFile,
+    #[builder(default, setter(strip_option))]
+    split: Option<(u64, u64)>,
+    #[builder(default, setter(strip_option))]
+    projected_schema: Option<SchemaRef>,
+    #[builder(default, setter(strip_option))]
+    engine_projection: Option<S>,
+    #[builder(default = true)]
+    case_sensitive: bool,
+    #[builder(default, setter(strip_option))]
+    filter: Option<BoundPredicate>,
+    #[builder(default)]
+    properties: HashMap<String, String>,
+    #[builder(default, setter(strip_option))]
+    batch_size: Option<usize>,
+    #[builder(default)]
+    id_to_constant: HashMap<i32, Literal>,
+    #[builder(default, setter(strip_option))]
+    name_mapping: Option<Arc<NameMapping>>,
+    #[builder(default, setter(strip_option, into))]
+    key_metadata: Option<Vec<u8>>,
 }
 
 impl<S> ReaderBuilderContext<S> {
-    /// Reads the whole file with the format's default options.
+    /// Creates a context for reading the whole file with default options.
     pub fn new(input_file: InputFile) -> Self {
-        Self {
-            input_file,
-            split: None,
-            projected_schema: None,
-            engine_projection: None,
-            case_sensitive: true,
-            filter: None,
-            properties: HashMap::new(),
-            batch_size: None,
-            id_to_constant: HashMap::new(),
-            name_mapping: None,
-            key_metadata: None,
-        }
+        Self::builder().with_input_file(input_file).build()
+    }
+
+    /// File to read.
+    pub fn input_file(&self) -> &InputFile {
+        &self.input_file
+    }
+
+    /// Byte range as a start offset and length.
+    pub fn split(&self) -> Option<(u64, u64)> {
+        self.split
+    }
+
+    /// Iceberg schema to project.
+    pub fn projected_schema(&self) -> Option<&SchemaRef> {
+        self.projected_schema.as_ref()
+    }
+
+    /// Engine schema to project.
+    pub fn engine_projection(&self) -> Option<&S> {
+        self.engine_projection.as_ref()
+    }
+
+    /// Whether field matching and predicate binding are case-sensitive.
+    pub fn case_sensitive(&self) -> bool {
+        self.case_sensitive
+    }
+
+    /// Best-effort pushdown predicate. Callers apply residuals for exact filtering.
+    pub fn filter(&self) -> Option<&BoundPredicate> {
+        self.filter.as_ref()
+    }
+
+    /// Format-specific reader properties.
+    pub fn properties(&self) -> &HashMap<String, String> {
+        &self.properties
+    }
+
+    /// Target number of records per batch.
+    pub fn batch_size(&self) -> Option<usize> {
+        self.batch_size
+    }
+
+    /// Metadata-derived constant values keyed by Iceberg field ID.
+    pub fn id_to_constant(&self) -> &HashMap<i32, Literal> {
+        &self.id_to_constant
+    }
+
+    /// Field ID mapping for files without embedded IDs.
+    pub fn name_mapping(&self) -> Option<&Arc<NameMapping>> {
+        self.name_mapping.as_ref()
+    }
+
+    /// Encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decryption.
+    pub fn key_metadata(&self) -> Option<&[u8]> {
+        self.key_metadata.as_deref()
+    }
+
+    /// Transfers the input file to the reader.
+    pub fn into_input_file(self) -> InputFile {
+        self.input_file
+    }
+
+    /// Takes the engine projection for the output stream.
+    pub fn take_engine_projection(&mut self) -> Option<S> {
+        self.engine_projection.take()
+    }
+
+    /// Takes the pushdown predicate for the file reader.
+    pub fn take_filter(&mut self) -> Option<BoundPredicate> {
+        self.filter.take()
     }
 }
 
@@ -98,7 +158,7 @@ pub trait FormatReadBuilder: Send + Sync + 'static {
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
     /// Stream returned by this builder.
-    type Reader: Reader<Data = Self::Data>;
+    type Reader: FileReader<Data = Self::Data>;
 
     /// Opens the input file using the supplied options.
     fn build(

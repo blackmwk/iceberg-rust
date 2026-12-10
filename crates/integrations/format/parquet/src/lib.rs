@@ -45,7 +45,6 @@ use iceberg::arrow::{
 use iceberg::formats::{
     BoxBatchStream, FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder,
     ReaderBuilderContext, WriterBuilderContext, ensure_output_writable,
-    resolve_encryption_key_metadata,
 };
 use iceberg::metadata_columns::{
     RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_POS,
@@ -99,22 +98,13 @@ impl FormatReadBuilder for ParquetReadBuilder {
     type Schema = ArrowSchemaRef;
     type Reader = BoxBatchStream<RecordBatch>;
 
-    async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
-        let ReaderBuilderContext {
-            input_file,
-            projected_schema,
-            split,
-            engine_projection,
-            name_mapping,
-            key_metadata,
-            filter,
-            batch_size,
-            properties,
-            id_to_constant,
-            ..
-        } = context;
-        let file_meta = input_file.metadata().await?;
-        let file_read = input_file.reader().await?;
+    async fn build(&self, mut context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
+        let filter = context.take_filter();
+        let projected_schema = context.projected_schema();
+        let properties = context.properties();
+        let id_to_constant = context.id_to_constant();
+        let file_meta = context.input_file().metadata().await?;
+        let file_read = context.input_file().reader().await?;
 
         let row_group_filtering_enabled = properties
             .get("iceberg.parquet.row-group-filtering-enabled")
@@ -124,7 +114,7 @@ impl FormatReadBuilder for ParquetReadBuilder {
             .get("iceberg.parquet.row-selection-enabled")
             .and_then(|v| v.parse::<bool>().ok())
             .unwrap_or(false);
-        let batch_size = batch_size.or_else(|| {
+        let batch_size = context.batch_size().or_else(|| {
             properties
                 .get("read.parquet.vectorization.batch-size")
                 .and_then(|v| v.parse::<usize>().ok())
@@ -137,28 +127,28 @@ impl FormatReadBuilder for ParquetReadBuilder {
             file_read,
             file_meta.size,
             parquet_read_options,
-            key_metadata.as_deref(),
+            context.key_metadata(),
         )
         .await?;
 
         let data_field_ids: Vec<_> = projected_schema
-            .iter()
+            .into_iter()
             .flat_map(|schema| schema.as_struct().fields())
             .map(|field| field.id)
             .filter(|id| !is_metadata_field(*id))
             .collect();
-        let install_row_number = projected_schema.as_ref().is_some_and(|schema| {
+        let install_row_number = projected_schema.is_some_and(|schema| {
             schema.field_by_id(RESERVED_FIELD_ID_POS).is_some() || data_field_ids.is_empty()
         });
         let (metadata, positional) = ArrowReader::prepare_parquet_metadata(
             metadata,
-            projected_schema.as_deref(),
-            name_mapping.as_deref(),
+            projected_schema.map(Arc::as_ref),
+            context.name_mapping().map(Arc::as_ref),
             install_row_number,
         )?;
         let mut builder = ParquetRecordBatchStreamBuilder::new_with_metadata(file_reader, metadata);
 
-        if let Some(schema) = &projected_schema {
+        if let Some(schema) = projected_schema {
             let mut mask = if data_field_ids.is_empty() {
                 ProjectionMask::none(builder.parquet_schema().num_columns())
             } else {
@@ -186,13 +176,13 @@ impl FormatReadBuilder for ParquetReadBuilder {
         if let Some(size) = batch_size {
             builder = builder.with_batch_size(size);
         }
-        let selected_row_groups = match split {
+        let selected_row_groups = match context.split() {
             Some((start, length)) if start != 0 || length != 0 => Some(
                 ArrowReader::filter_row_groups_by_byte_range(builder.metadata(), start, length)?,
             ),
             _ => None,
         };
-        if let (Some(predicate), Some(schema)) = (filter, &projected_schema) {
+        if let (Some(predicate), Some(schema)) = (filter, projected_schema) {
             let options = ArrowReaderOptions::builder()
                 .with_row_group_filtering_enabled(row_group_filtering_enabled)
                 .with_row_selection_enabled(row_selection_enabled)
@@ -201,7 +191,7 @@ impl FormatReadBuilder for ParquetReadBuilder {
                 builder,
                 predicate,
                 schema,
-                &id_to_constant,
+                id_to_constant,
                 positional,
                 selected_row_groups,
                 &options,
@@ -211,8 +201,9 @@ impl FormatReadBuilder for ParquetReadBuilder {
         }
 
         let mut transformer = projected_schema
-            .map(|schema| RecordBatchTransformer::for_projection(schema, &id_to_constant))
+            .map(|schema| RecordBatchTransformer::for_projection(schema.clone(), id_to_constant))
             .transpose()?;
+        let engine_projection = context.take_engine_projection();
         let stream = builder.build()?.map(move |batch| {
             let batch = batch?;
             let batch = match &mut transformer {
@@ -293,8 +284,9 @@ impl FormatWriteBuilder for ParquetWriteBuilder {
     type Schema = ArrowSchemaRef;
     type Writer = ParquetFileAppender;
 
-    async fn build(&self, context: WriterBuilderContext<Self::Schema>) -> Result<Self::Writer> {
-        let schema = match (context.content, context.schema) {
+    async fn build(&self, mut context: WriterBuilderContext<Self::Schema>) -> Result<Self::Writer> {
+        let content = context.content();
+        let schema = match (content, context.schema().cloned()) {
             (DataContentType::PositionDeletes, None) => position_delete_schema(),
             (DataContentType::PositionDeletes, Some(s)) => {
                 if s.as_struct() != position_delete_schema().as_struct() {
@@ -314,25 +306,18 @@ impl FormatWriteBuilder for ParquetWriteBuilder {
             }
         };
 
-        ensure_output_writable(&context.output_file, context.overwrite).await?;
-        let key_metadata = resolve_encryption_key_metadata(
-            context.key_metadata,
-            context.encryption_key,
-            context.aad_prefix,
-        )?;
+        ensure_output_writable(context.output_file(), context.overwrite()).await?;
         let target_arrow_schema = Arc::new(schema_to_arrow_schema(&schema)?);
-        let writer = parquet_writer_builder(
-            &context.properties,
-            &context.metadata,
-            context.content,
-            schema,
-        )?
-        .build_with_key_metadata(context.output_file, key_metadata)?;
+        let engine_schema = context.take_engine_schema();
+        let builder =
+            parquet_writer_builder(context.properties(), context.metadata(), content, schema)?;
+        let (output_file, key_metadata) = context.into_output_file_with_key_metadata()?;
+        let writer = builder.build_with_key_metadata(output_file, key_metadata)?;
         Ok(ParquetFileAppender {
             writer,
             target_arrow_schema,
-            engine_schema: context.engine_schema,
-            content: context.content,
+            engine_schema,
+            content,
         })
     }
 }

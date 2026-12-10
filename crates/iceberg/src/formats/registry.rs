@@ -30,28 +30,36 @@ use crate::io::{InputFile, OutputFile};
 use crate::spec::DataFileFormat;
 use crate::{Error, ErrorKind, Result};
 
+/// Identifies a format model by its file format and in-memory data type.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct FormatModelKey {
+    /// Physical format of the data or delete file.
+    file_format: DataFileFormat,
+    /// Rust type of the records or batches read and written by this model.
+    data_type_id: TypeId,
+}
+
 struct RegisteredModel {
-    data_type_name: &'static str,
+    data_type_id: TypeId,
     schema_type_id: TypeId,
-    schema_type_name: &'static str,
     model: Arc<dyn Any + Send + Sync>,
 }
 
 impl fmt::Debug for RegisteredModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegisteredModel")
-            .field("data_type", &self.data_type_name)
-            .field("schema_type", &self.schema_type_name)
+            .field("data_type_id", &self.data_type_id)
+            .field("schema_type_id", &self.schema_type_id)
             .finish()
     }
 }
 
 static DEFAULT_REGISTRY: LazyLock<FormatModelRegistry> = LazyLock::new(FormatModelRegistry::new);
 
-/// Registry mapping `(DataFileFormat, D)` pairs to [`FormatModel`](super::FormatModel) implementations.
+/// Registry of [`FormatModel`](super::FormatModel) implementations keyed by file format and in-memory data type.
 #[derive(Clone, Debug, Default)]
 pub struct FormatModelRegistry {
-    models: Arc<RwLock<HashMap<(DataFileFormat, TypeId), RegisteredModel>>>,
+    models: Arc<RwLock<HashMap<FormatModelKey, RegisteredModel>>>,
 }
 
 impl FormatModelRegistry {
@@ -70,14 +78,18 @@ impl FormatModelRegistry {
     /// # Errors
     ///
     /// Returns [`ErrorKind::DataInvalid`] if a model is already registered for
-    /// `(model.format(), TypeId::of::<D>())`.
+    /// the same file format and in-memory data type.
     pub fn register<D, S>(&self, model: Arc<dyn DynFormatModel<Data = D, Schema = S>>) -> Result<()>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
         let format = model.format();
-        let key = (format, TypeId::of::<D>());
+        let data_type_id = TypeId::of::<D>();
+        let key = FormatModelKey {
+            file_format: format,
+            data_type_id,
+        };
         let mut guard = self
             .models
             .write()
@@ -85,15 +97,14 @@ impl FormatModelRegistry {
         if let Some(existing) = guard.get(&key) {
             return Err(invalid_data!(
                 "Cannot register format model for format={format} data_type={}: \
-                 already registered with schema_type={}",
+                 already registered with schema_type_id={:?}",
                 type_name::<D>(),
-                existing.schema_type_name
+                existing.schema_type_id
             ));
         }
         guard.insert(key, RegisteredModel {
-            data_type_name: type_name::<D>(),
+            data_type_id,
             schema_type_id: TypeId::of::<S>(),
-            schema_type_name: type_name::<S>(),
             model: Arc::new(model),
         });
         Ok(())
@@ -132,7 +143,10 @@ impl FormatModelRegistry {
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        let key = (format, TypeId::of::<D>());
+        let key = FormatModelKey {
+            file_format: format,
+            data_type_id: TypeId::of::<D>(),
+        };
         let guard = self
             .models
             .read()
@@ -140,11 +154,12 @@ impl FormatModelRegistry {
         let Some(entry) = guard.get(&key) else {
             return Ok(None);
         };
-        if entry.schema_type_id != TypeId::of::<S>() {
+        let schema_type_id = TypeId::of::<S>();
+        if entry.schema_type_id != schema_type_id {
             return Err(invalid_data!(
-                "Format model for format={format} and data_type={} expects schema_type={}, got {}",
-                entry.data_type_name,
-                entry.schema_type_name,
+                "Format model for format={format} and data_type={} expects schema_type_id={:?}, got {} ({schema_type_id:?})",
+                type_name::<D>(),
+                entry.schema_type_id,
                 type_name::<S>()
             ));
         }

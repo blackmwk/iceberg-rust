@@ -20,6 +20,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use futures::Future;
+use typed_builder::TypedBuilder;
 
 use super::dynamic::{DynFileAppender, DynFormatWriteBuilder};
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -92,45 +93,111 @@ pub trait FileAppender: Send + 'static {
 }
 
 /// Output file and options for one write.
+#[derive(TypedBuilder)]
+#[builder(field_defaults(setter(prefix = "with_")))]
 #[non_exhaustive]
 pub struct WriterBuilderContext<S> {
-    /// File to write.
-    pub output_file: OutputFile,
-    /// Iceberg schema of the file.
-    pub schema: Option<SchemaRef>,
-    /// Engine schema accepted by the writer.
-    pub engine_schema: Option<S>,
-    /// Iceberg content type to record in the file metadata.
-    pub content: DataContentType,
-    /// Format-specific properties.
-    pub properties: HashMap<String, String>,
-    /// Key-value entries to store in the file header or footer.
-    pub metadata: HashMap<String, String>,
-    /// Whether the target file may be overwritten.
-    pub overwrite: bool,
-    /// Key metadata for encrypting the file.
-    pub key_metadata: Option<StandardKeyMetadata>,
-    /// Data encryption key for the file.
-    pub encryption_key: Option<SecureKey>,
-    /// Additional authenticated data prefix for encryption.
-    pub aad_prefix: Option<Box<[u8]>>,
+    output_file: OutputFile,
+    #[builder(default, setter(strip_option))]
+    schema: Option<SchemaRef>,
+    #[builder(default, setter(strip_option))]
+    engine_schema: Option<S>,
+    #[builder(default)]
+    content: DataContentType,
+    #[builder(default)]
+    properties: HashMap<String, String>,
+    #[builder(default)]
+    metadata: HashMap<String, String>,
+    #[builder(default)]
+    overwrite: bool,
+    #[builder(default, setter(strip_option))]
+    key_metadata: Option<StandardKeyMetadata>,
+    #[builder(default, setter(strip_option))]
+    encryption_key: Option<SecureKey>,
+    #[builder(default, setter(strip_option, into))]
+    aad_prefix: Option<Box<[u8]>>,
 }
 
 impl<S> WriterBuilderContext<S> {
-    /// Writes a new data file with the format's default options.
+    /// Creates a context for writing a new data file with default options.
     pub fn new(output_file: OutputFile) -> Self {
-        Self {
-            output_file,
-            schema: None,
-            engine_schema: None,
-            content: DataContentType::Data,
-            properties: HashMap::new(),
-            metadata: HashMap::new(),
-            overwrite: false,
-            key_metadata: None,
-            encryption_key: None,
-            aad_prefix: None,
-        }
+        Self::builder().with_output_file(output_file).build()
+    }
+
+    /// File to write.
+    pub fn output_file(&self) -> &OutputFile {
+        &self.output_file
+    }
+
+    /// Iceberg schema of the file.
+    pub fn schema(&self) -> Option<&SchemaRef> {
+        self.schema.as_ref()
+    }
+
+    /// Engine schema accepted by the writer.
+    pub fn engine_schema(&self) -> Option<&S> {
+        self.engine_schema.as_ref()
+    }
+
+    /// Iceberg content type to record in the file metadata.
+    pub fn content(&self) -> DataContentType {
+        self.content
+    }
+
+    /// Format-specific writer properties.
+    pub fn properties(&self) -> &HashMap<String, String> {
+        &self.properties
+    }
+
+    /// Key-value entries for the file header or footer.
+    pub fn metadata(&self) -> &HashMap<String, String> {
+        &self.metadata
+    }
+
+    /// Whether the target file may be overwritten.
+    pub fn overwrite(&self) -> bool {
+        self.overwrite
+    }
+
+    /// Key metadata for encrypting the file.
+    pub fn key_metadata(&self) -> Option<&StandardKeyMetadata> {
+        self.key_metadata.as_ref()
+    }
+
+    /// Data encryption key for the file.
+    pub fn encryption_key(&self) -> Option<&SecureKey> {
+        self.encryption_key.as_ref()
+    }
+
+    /// Additional authenticated data prefix for encryption.
+    pub fn aad_prefix(&self) -> Option<&[u8]> {
+        self.aad_prefix.as_deref()
+    }
+
+    /// Transfers the output file to the appender.
+    pub fn into_output_file(self) -> OutputFile {
+        self.output_file
+    }
+
+    /// Takes the engine schema for the appender.
+    pub fn take_engine_schema(&mut self) -> Option<S> {
+        self.engine_schema.take()
+    }
+
+    /// Transfers the output file and its resolved encryption key metadata to the appender.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::DataInvalid`] if an AAD prefix has no associated key.
+    pub fn into_output_file_with_key_metadata(
+        self,
+    ) -> Result<(OutputFile, Option<StandardKeyMetadata>)> {
+        let key_metadata = resolve_encryption_key_metadata(
+            self.key_metadata,
+            self.encryption_key,
+            self.aad_prefix,
+        )?;
+        Ok((self.output_file, key_metadata))
     }
 }
 

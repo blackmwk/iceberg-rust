@@ -829,6 +829,9 @@ async fn writer_properties_and_custom_file_metadata_persist(
     let file_io = FileIO::new_with_memory();
     let path = format!("memory:///props/data.{format}");
     let registry = format_registry();
+    let schema_metadata = r#"{"type":"struct","schema-id":1,"fields":[
+        {"id":1,"name":"id","required":true,"type":"int"},
+        {"id":2,"name":"name","required":false,"type":"string"}]}"#;
 
     let bad_err = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
@@ -852,6 +855,7 @@ async fn writer_properties_and_custom_file_metadata_persist(
         .schema(schema.clone())
         .set(codec_key, codec_val)
         .set("unknown.custom.property", "ignored")
+        .meta("iceberg.schema", schema_metadata)
         .meta("tck.meta.k1", "v1")
         .meta_all([("tck.meta.k2", "v2")])
         .build()
@@ -863,6 +867,12 @@ async fn writer_properties_and_custom_file_metadata_persist(
         .unwrap();
     writer.close().await.unwrap();
 
+    assert_eq!(
+        read_metadata_value(&file_io, format, &path, "iceberg.schema")
+            .await
+            .as_deref(),
+        Some(schema_metadata)
+    );
     assert_eq!(
         read_metadata_value(&file_io, format, &path, "tck.meta.k1").await,
         Some("v1".to_string())
@@ -1302,7 +1312,7 @@ impl FormatReadBuilder for TrackingReadBuilder {
         self.0
             .lock()
             .unwrap()
-            .push(context.input_file.location().to_owned());
+            .push(context.input_file().location().to_owned());
         ParquetFormatModel.read_builder().build(context).await
     }
 }

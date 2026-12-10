@@ -60,7 +60,6 @@ use iceberg::encryption::{EncryptedInputFile, EncryptedOutputFile, StandardKeyMe
 use iceberg::formats::{
     BoxBatchStream, FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder,
     ReaderBuilderContext, WriterBuilderContext, ensure_output_writable,
-    resolve_encryption_key_metadata,
 };
 use iceberg::io::OutputFile;
 use iceberg::metadata_columns::{
@@ -121,25 +120,33 @@ impl FormatReadBuilder for AvroReadBuilder {
     type Schema = ArrowSchemaRef;
     type Reader = BoxBatchStream<RecordBatch>;
 
-    async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
-        let ReaderBuilderContext {
-            input_file,
-            split,
-            projected_schema,
-            engine_projection,
-            batch_size,
-            id_to_constant,
-            name_mapping,
-            key_metadata,
-            ..
-        } = context;
+    async fn build(&self, mut context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
+        let key_metadata = context
+            .key_metadata()
+            .map(StandardKeyMetadata::decode)
+            .transpose()?;
+        let projected_schema = context.projected_schema().cloned();
+        let engine_projection = context.take_engine_projection();
+        let name_mapping = context.name_mapping().cloned();
+        let split = context.split();
+        let batch_size = context.batch_size();
+        let (mut transformer, project_pos) = if let Some(proj) = &projected_schema {
+            let project_pos = proj.field_by_id(RESERVED_FIELD_ID_POS).is_some();
+            (
+                Some(RecordBatchTransformer::for_projection(
+                    proj.clone(),
+                    context.id_to_constant(),
+                )?),
+                project_pos,
+            )
+        } else {
+            (None, false)
+        };
+
+        let input_file = context.into_input_file();
 
         let raw_bytes = match key_metadata {
-            Some(km_bytes) => {
-                let km = StandardKeyMetadata::decode(&km_bytes)?;
-                let encrypted_in = EncryptedInputFile::new(input_file, km);
-                encrypted_in.read().await?
-            }
+            Some(km) => EncryptedInputFile::new(input_file, km).read().await?,
             None => input_file.read().await?,
         };
 
@@ -169,19 +176,6 @@ impl FormatReadBuilder for AvroReadBuilder {
             )?)?;
 
         let has_field_ids = avro_json_has_field_ids(&avro_schema);
-
-        let (mut transformer, project_pos) = if let Some(proj) = &projected_schema {
-            let project_pos = proj.field_by_id(RESERVED_FIELD_ID_POS).is_some();
-            (
-                Some(RecordBatchTransformer::for_projection(
-                    proj.clone(),
-                    &id_to_constant,
-                )?),
-                project_pos,
-            )
-        } else {
-            (None, false)
-        };
 
         let stream = futures::stream::iter(std::iter::from_fn(move || {
             let next_item = reader.next()?;
@@ -1064,7 +1058,8 @@ impl FormatWriteBuilder for AvroWriteBuilder {
     type Writer = AvroFileAppender;
 
     async fn build(&self, mut context: WriterBuilderContext<Self::Schema>) -> Result<Self::Writer> {
-        let schema = match (context.content, context.schema) {
+        let content = context.content();
+        let schema = match (content, context.schema().cloned()) {
             (DataContentType::PositionDeletes, None) => position_delete_schema(),
             (DataContentType::PositionDeletes, Some(s)) => {
                 if s.as_struct() != position_delete_schema().as_struct() {
@@ -1084,13 +1079,8 @@ impl FormatWriteBuilder for AvroWriteBuilder {
             }
         };
 
-        ensure_output_writable(&context.output_file, context.overwrite).await?;
-        let key_metadata = resolve_encryption_key_metadata(
-            context.key_metadata,
-            context.encryption_key,
-            context.aad_prefix,
-        )?;
-        let codec = parse_avro_compression(&context.properties, context.content)?;
+        ensure_output_writable(context.output_file(), context.overwrite()).await?;
+        let codec = parse_avro_compression(context.properties(), content)?;
 
         let avro_schema = schema_to_avro_schema("table", &schema)?;
         let mut avro_schema_val = serde_json::to_value(&avro_schema)?;
@@ -1100,25 +1090,25 @@ impl FormatWriteBuilder for AvroWriteBuilder {
         );
         let avro_schema_json = serde_json::to_string(&avro_schema_val)?;
 
-        context
-            .metadata
-            .entry("iceberg.schema".to_string())
-            .or_insert(serde_json::to_string(schema.as_ref())?);
-
         let target_arrow_schema = Arc::new(schema_to_arrow_schema(&schema)?);
         let writer_fields: Vec<FieldRef> = target_arrow_schema
             .fields()
             .iter()
             .map(|f| Arc::new(rewrite_field_for_avro_writer(f)))
             .collect();
-        let mut schema_meta = HashMap::with_capacity(1 + context.metadata.len());
+        let mut schema_meta = HashMap::with_capacity(2 + context.metadata().len());
         schema_meta.insert(SCHEMA_METADATA_KEY.to_string(), avro_schema_json);
-        for (k, v) in &context.metadata {
+        for (k, v) in context.metadata() {
             schema_meta.insert(format!("{OCF_META_PREFIX}{k}"), v.clone());
         }
+        schema_meta
+            .entry(format!("{OCF_META_PREFIX}iceberg.schema"))
+            .or_insert(serde_json::to_string(schema.as_ref())?);
         let writer_arrow_schema =
             Arc::new(ArrowSchema::new_with_metadata(writer_fields, schema_meta));
 
+        let engine_schema = context.take_engine_schema();
+        let (output_file, key_metadata) = context.into_output_file_with_key_metadata()?;
         let writer = AvroWriterBuilder::new(writer_arrow_schema.as_ref().clone())
             .with_compression(codec)
             .build::<Vec<u8>, IcebergAvroOcfFormat>(Vec::new())
@@ -1131,11 +1121,11 @@ impl FormatWriteBuilder for AvroWriteBuilder {
             })?;
 
         Ok(AvroFileAppender {
-            output_file: context.output_file,
+            output_file,
             target_arrow_schema,
             writer_arrow_schema,
-            engine_schema: context.engine_schema,
-            content: context.content,
+            engine_schema,
+            content,
             writer,
             current_row_num: 0,
             approx_payload_bytes: 0,

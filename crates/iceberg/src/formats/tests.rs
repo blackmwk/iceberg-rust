@@ -26,7 +26,7 @@ use crate::spec::{DataContentType, DataFileFormat, PartitionSpec, Schema, Struct
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CustomRow(i64);
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct CustomEngineSchema;
 
 #[derive(Debug)]
@@ -43,7 +43,7 @@ impl FormatReadBuilder for CustomReadBuilder {
         &self,
         context: ReaderBuilderContext<Self::Schema>,
     ) -> crate::Result<Self::Reader> {
-        let bytes = context.input_file.read().await?;
+        let bytes = context.input_file().read().await?;
         let text = std::str::from_utf8(&bytes).unwrap();
         let rows: Vec<_> = text
             .lines()
@@ -108,7 +108,7 @@ impl FormatWriteBuilder for CustomWriteBuilder {
         context: WriterBuilderContext<Self::Schema>,
     ) -> crate::Result<Self::Writer> {
         Ok(CustomAppender {
-            output_file: context.output_file,
+            output_file: context.into_output_file(),
             rows: Vec::new(),
         })
     }
@@ -142,6 +142,13 @@ async fn registry_registers_custom_non_arrow_model_and_isolates_instances() {
     );
 
     isolated.register(Arc::new(CustomFormatModel)).unwrap();
+    assert_eq!(
+        isolated
+            .model::<(), CustomEngineSchema>(DataFileFormat::Orc)
+            .unwrap_err()
+            .kind(),
+        crate::ErrorKind::FeatureUnsupported,
+    );
     assert_eq!(
         isolated
             .model::<CustomRow, ()>(DataFileFormat::Orc)
@@ -216,7 +223,14 @@ async fn typed_and_shared_builders_open_independent_files() -> crate::Result<()>
 
     for id in [10, 25] {
         let path = format!("memory:///typed-{id}");
-        let context = WriterBuilderContext::new(io.new_output(&path)?);
+        let context = WriterBuilderContext::builder()
+            .with_output_file(io.new_output(&path)?)
+            .with_engine_schema(CustomEngineSchema)
+            .build();
+        assert_eq!(
+            (context.content(), context.overwrite()),
+            (DataContentType::Data, false)
+        );
         let mut appender: CustomAppender = writer.build(context).await?;
         appender.write(&CustomRow(id)).await?;
         appender.close().await?;
@@ -231,10 +245,30 @@ async fn typed_and_shared_builders_open_independent_files() -> crate::Result<()>
             .await?;
         appender.write(&CustomRow(id)).await?;
         appender.close().await?;
-        let stream: <CustomReadBuilder as FormatReadBuilder>::Reader = reader
-            .build(ReaderBuilderContext::new(io.new_input(&path)?))
-            .await?;
+        let context = ReaderBuilderContext::builder()
+            .with_input_file(io.new_input(&path)?)
+            .with_engine_projection(CustomEngineSchema)
+            .with_batch_size(1)
+            .build();
+        assert_eq!(
+            (context.batch_size(), context.case_sensitive()),
+            (Some(1), true)
+        );
+        let stream: <CustomReadBuilder as FormatReadBuilder>::Reader =
+            reader.build(context).await?;
         assert_eq!(stream.try_collect::<Vec<_>>().await?, [CustomRow(id)]);
     }
+    Ok(())
+}
+
+#[test]
+fn output_file_requires_a_key_for_an_aad_prefix() -> crate::Result<()> {
+    let io = FileIO::new_with_memory();
+    let context = WriterBuilderContext::<()>::builder()
+        .with_output_file(io.new_output("memory:///encrypted.orc")?)
+        .with_aad_prefix(b"prefix".as_slice())
+        .build();
+    let err = context.into_output_file_with_key_metadata().unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::DataInvalid);
     Ok(())
 }

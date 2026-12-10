@@ -960,38 +960,52 @@ pub fn iceberg::formats::ReadBuilder<D, S>::with_name_mapping(self, name_mapping
 impl<D, S> core::fmt::Debug for iceberg::formats::ReadBuilder<D, S>
 pub fn iceberg::formats::ReadBuilder<D, S>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct iceberg::formats::ReaderBuilderContext<S>
-pub iceberg::formats::ReaderBuilderContext::batch_size: core::option::Option<usize>
-pub iceberg::formats::ReaderBuilderContext::case_sensitive: bool
-pub iceberg::formats::ReaderBuilderContext::engine_projection: core::option::Option<S>
-pub iceberg::formats::ReaderBuilderContext::filter: core::option::Option<iceberg::expr::BoundPredicate>
-pub iceberg::formats::ReaderBuilderContext::id_to_constant: std::collections::hash::map::HashMap<i32, iceberg::spec::Literal>
-pub iceberg::formats::ReaderBuilderContext::input_file: iceberg::io::InputFile
-pub iceberg::formats::ReaderBuilderContext::key_metadata: core::option::Option<alloc::vec::Vec<u8>>
-pub iceberg::formats::ReaderBuilderContext::name_mapping: core::option::Option<alloc::sync::Arc<iceberg::spec::NameMapping>>
-pub iceberg::formats::ReaderBuilderContext::projected_schema: core::option::Option<iceberg::spec::SchemaRef>
-pub iceberg::formats::ReaderBuilderContext::properties: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
-pub iceberg::formats::ReaderBuilderContext::split: core::option::Option<(u64, u64)>
 impl<S> iceberg::formats::ReaderBuilderContext<S>
+pub fn iceberg::formats::ReaderBuilderContext<S>::batch_size(&self) -> core::option::Option<usize>
+pub fn iceberg::formats::ReaderBuilderContext<S>::case_sensitive(&self) -> bool
+pub fn iceberg::formats::ReaderBuilderContext<S>::engine_projection(&self) -> core::option::Option<&S>
+pub fn iceberg::formats::ReaderBuilderContext<S>::filter(&self) -> core::option::Option<&iceberg::expr::BoundPredicate>
+pub fn iceberg::formats::ReaderBuilderContext<S>::id_to_constant(&self) -> &std::collections::hash::map::HashMap<i32, iceberg::spec::Literal>
+pub fn iceberg::formats::ReaderBuilderContext<S>::input_file(&self) -> &iceberg::io::InputFile
+pub fn iceberg::formats::ReaderBuilderContext<S>::into_input_file(self) -> iceberg::io::InputFile
+pub fn iceberg::formats::ReaderBuilderContext<S>::key_metadata(&self) -> core::option::Option<&[u8]>
+pub fn iceberg::formats::ReaderBuilderContext<S>::name_mapping(&self) -> core::option::Option<&alloc::sync::Arc<iceberg::spec::NameMapping>>
 pub fn iceberg::formats::ReaderBuilderContext<S>::new(input_file: iceberg::io::InputFile) -> Self
+pub fn iceberg::formats::ReaderBuilderContext<S>::projected_schema(&self) -> core::option::Option<&iceberg::spec::SchemaRef>
+pub fn iceberg::formats::ReaderBuilderContext<S>::properties(&self) -> &std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
+pub fn iceberg::formats::ReaderBuilderContext<S>::split(&self) -> core::option::Option<(u64, u64)>
+pub fn iceberg::formats::ReaderBuilderContext<S>::take_engine_projection(&mut self) -> core::option::Option<S>
+pub fn iceberg::formats::ReaderBuilderContext<S>::take_filter(&mut self) -> core::option::Option<iceberg::expr::BoundPredicate>
+impl<S> iceberg::formats::ReaderBuilderContext<S>
+pub fn iceberg::formats::ReaderBuilderContext<S>::builder() -> ReaderBuilderContextBuilder<S, ((), (), (), (), (), (), (), (), (), (), ())>
 #[non_exhaustive] pub struct iceberg::formats::WriterBuilderContext<S>
-pub iceberg::formats::WriterBuilderContext::aad_prefix: core::option::Option<alloc::boxed::Box<[u8]>>
-pub iceberg::formats::WriterBuilderContext::content: iceberg::spec::DataContentType
-pub iceberg::formats::WriterBuilderContext::encryption_key: core::option::Option<iceberg::encryption::SecureKey>
-pub iceberg::formats::WriterBuilderContext::engine_schema: core::option::Option<S>
-pub iceberg::formats::WriterBuilderContext::key_metadata: core::option::Option<iceberg::encryption::StandardKeyMetadata>
-pub iceberg::formats::WriterBuilderContext::metadata: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
-pub iceberg::formats::WriterBuilderContext::output_file: iceberg::io::OutputFile
-pub iceberg::formats::WriterBuilderContext::overwrite: bool
-pub iceberg::formats::WriterBuilderContext::properties: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
-pub iceberg::formats::WriterBuilderContext::schema: core::option::Option<iceberg::spec::SchemaRef>
 impl<S> iceberg::formats::WriterBuilderContext<S>
+pub fn iceberg::formats::WriterBuilderContext<S>::aad_prefix(&self) -> core::option::Option<&[u8]>
+pub fn iceberg::formats::WriterBuilderContext<S>::content(&self) -> iceberg::spec::DataContentType
+pub fn iceberg::formats::WriterBuilderContext<S>::encryption_key(&self) -> core::option::Option<&iceberg::encryption::SecureKey>
+pub fn iceberg::formats::WriterBuilderContext<S>::engine_schema(&self) -> core::option::Option<&S>
+pub fn iceberg::formats::WriterBuilderContext<S>::into_output_file(self) -> iceberg::io::OutputFile
+pub fn iceberg::formats::WriterBuilderContext<S>::into_output_file_with_key_metadata(self) -> iceberg::Result<(iceberg::io::OutputFile, core::option::Option<iceberg::encryption::StandardKeyMetadata>)>
+pub fn iceberg::formats::WriterBuilderContext<S>::key_metadata(&self) -> core::option::Option<&iceberg::encryption::StandardKeyMetadata>
+pub fn iceberg::formats::WriterBuilderContext<S>::metadata(&self) -> &std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub fn iceberg::formats::WriterBuilderContext<S>::new(output_file: iceberg::io::OutputFile) -> Self
+pub fn iceberg::formats::WriterBuilderContext<S>::output_file(&self) -> &iceberg::io::OutputFile
+pub fn iceberg::formats::WriterBuilderContext<S>::overwrite(&self) -> bool
+pub fn iceberg::formats::WriterBuilderContext<S>::properties(&self) -> &std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
+pub fn iceberg::formats::WriterBuilderContext<S>::schema(&self) -> core::option::Option<&iceberg::spec::SchemaRef>
+pub fn iceberg::formats::WriterBuilderContext<S>::take_engine_schema(&mut self) -> core::option::Option<S>
+impl<S> iceberg::formats::WriterBuilderContext<S>
+pub fn iceberg::formats::WriterBuilderContext<S>::builder() -> WriterBuilderContextBuilder<S, ((), (), (), (), (), (), (), (), (), ())>
 pub trait iceberg::formats::FileAppender: core::marker::Send + 'static
 pub type iceberg::formats::FileAppender::Data: core::marker::Send + 'static
 pub fn iceberg::formats::FileAppender::close(self) -> impl core::future::future::Future<Output = iceberg::Result<iceberg::spec::DataFileBuilder>> + core::marker::Send
 pub fn iceberg::formats::FileAppender::current_row_num(&self) -> usize
 pub fn iceberg::formats::FileAppender::current_written_size(&self) -> usize
 pub fn iceberg::formats::FileAppender::write(&mut self, data: &Self::Data) -> impl core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send
+pub trait iceberg::formats::FileReader: futures_core::stream::Stream<Item = iceberg::Result<Self::Data>> + core::marker::Send + 'static
+pub type iceberg::formats::FileReader::Data: core::marker::Send + 'static
+impl<D, R> iceberg::formats::FileReader for R where D: core::marker::Send + 'static, R: futures_core::stream::Stream<Item = iceberg::Result<D>> + core::marker::Send + 'static
+pub type R::Data = D
 pub trait iceberg::formats::FormatModel: core::fmt::Debug + core::marker::Send + core::marker::Sync + 'static
 pub type iceberg::formats::FormatModel::Data: core::marker::Send + 'static
 pub type iceberg::formats::FormatModel::ReaderBuilder: iceberg::formats::FormatReadBuilder<Data = Self::Data, Schema = Self::Schema>
@@ -1002,7 +1016,7 @@ pub fn iceberg::formats::FormatModel::read_builder(&self) -> Self::ReaderBuilder
 pub fn iceberg::formats::FormatModel::write_builder(&self) -> Self::WriterBuilder
 pub trait iceberg::formats::FormatReadBuilder: core::marker::Send + core::marker::Sync + 'static
 pub type iceberg::formats::FormatReadBuilder::Data: core::marker::Send + 'static
-pub type iceberg::formats::FormatReadBuilder::Reader: iceberg::formats::Reader<Data = Self::Data>
+pub type iceberg::formats::FormatReadBuilder::Reader: iceberg::formats::FileReader<Data = Self::Data>
 pub type iceberg::formats::FormatReadBuilder::Schema: core::marker::Send + core::marker::Sync + 'static
 pub fn iceberg::formats::FormatReadBuilder::build(&self, context: iceberg::formats::ReaderBuilderContext<Self::Schema>) -> impl core::future::future::Future<Output = iceberg::Result<Self::Reader>> + core::marker::Send
 pub trait iceberg::formats::FormatWriteBuilder: core::marker::Send + core::marker::Sync + 'static
@@ -1010,10 +1024,6 @@ pub type iceberg::formats::FormatWriteBuilder::Data: core::marker::Send + 'stati
 pub type iceberg::formats::FormatWriteBuilder::Schema: core::marker::Send + core::marker::Sync + 'static
 pub type iceberg::formats::FormatWriteBuilder::Writer: iceberg::formats::FileAppender<Data = Self::Data>
 pub fn iceberg::formats::FormatWriteBuilder::build(&self, context: iceberg::formats::WriterBuilderContext<Self::Schema>) -> impl core::future::future::Future<Output = iceberg::Result<Self::Writer>> + core::marker::Send
-pub trait iceberg::formats::Reader: futures_core::stream::Stream<Item = iceberg::Result<Self::Data>> + core::marker::Send + 'static
-pub type iceberg::formats::Reader::Data: core::marker::Send + 'static
-impl<D, R> iceberg::formats::Reader for R where D: core::marker::Send + 'static, R: futures_core::stream::Stream<Item = iceberg::Result<D>> + core::marker::Send + 'static
-pub type R::Data = D
 pub async fn iceberg::formats::ensure_output_writable(output_file: &iceberg::io::OutputFile, overwrite: bool) -> iceberg::Result<()>
 pub fn iceberg::formats::resolve_encryption_key_metadata(key_metadata: core::option::Option<iceberg::encryption::StandardKeyMetadata>, encryption_key: core::option::Option<iceberg::encryption::SecureKey>, aad_prefix: core::option::Option<alloc::boxed::Box<[u8]>>) -> iceberg::Result<core::option::Option<iceberg::encryption::StandardKeyMetadata>>
 pub type iceberg::formats::BoxBatchStream<D> = futures_core::stream::BoxStream<'static, iceberg::Result<D>>
