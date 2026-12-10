@@ -51,26 +51,24 @@ use arrow_schema::{
     DataType, Field, FieldRef, Fields, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef, TimeUnit,
 };
 use bytes::Bytes;
-use iceberg::arrow::{DEFAULT_MAP_FIELD_NAME, RecordBatchTransformer, schema_to_arrow_schema};
+use iceberg::arrow::{
+    DEFAULT_MAP_FIELD_NAME, FIELD_ID_META_KEY, RecordBatchTransformer, assign_field_ids,
+    cast_batch_to_engine_projection, coerce_batch_to_arrow_schema, schema_to_arrow_schema,
+};
 use iceberg::avro::schema_to_avro_schema;
-use iceberg::encryption::{
-    EncryptedInputFile, EncryptedOutputFile, SecureKey, StandardKeyMetadata,
-};
-use iceberg::formats::arrow::{
-    FIELD_ID_META_KEY, assign_field_ids, cast_batch_to_engine_projection,
-    coerce_batch_to_arrow_schema,
-};
+use iceberg::encryption::{EncryptedInputFile, EncryptedOutputFile, StandardKeyMetadata};
 use iceberg::formats::{
     BoxBatchStream, FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder,
-    ModelWriteBuilder, ReadBuilder, ensure_output_writable, resolve_encryption_key_metadata,
+    ReaderBuilderContext, WriterBuilderContext, ensure_output_writable,
+    resolve_encryption_key_metadata,
 };
-use iceberg::io::{InputFile, OutputFile};
+use iceberg::io::OutputFile;
 use iceberg::metadata_columns::{
     RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_DELETE_FILE_PATH, RESERVED_FIELD_ID_POS,
 };
 use iceberg::spec::{
-    DataContentType, DataFileBuilder, DataFileFormat, Datum, Literal, NameMapping, PrimitiveType,
-    Schema, SchemaRef, Struct, Type,
+    DataContentType, DataFileBuilder, DataFileFormat, Datum, NameMapping, PrimitiveType, Schema,
+    Struct, Type,
 };
 use iceberg::writer::base_writer::position_delete_writer::{
     position_delete_schema, validate_position_delete_batch,
@@ -99,89 +97,32 @@ impl AvroFormatModel {
 impl FormatModel for AvroFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
+    type ReaderBuilder = AvroReadBuilder;
+    type WriterBuilder = AvroWriteBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Avro
     }
 
-    fn read_builder(&self, input_file: InputFile) -> ReadBuilder<RecordBatch, ArrowSchemaRef> {
-        ReadBuilder::new(Box::new(AvroReadBuilder {
-            input_file,
-            split: None,
-            projected_schema: None,
-            engine_projection: None,
-            batch_size: None,
-            id_to_constant: HashMap::new(),
-            name_mapping: None,
-            key_metadata: None,
-        }))
+    fn read_builder(&self) -> Self::ReaderBuilder {
+        AvroReadBuilder
     }
 
-    fn write_builder(
-        &self,
-        output_file: OutputFile,
-    ) -> ModelWriteBuilder<RecordBatch, ArrowSchemaRef> {
-        ModelWriteBuilder::new(Box::new(AvroWriteBuilder {
-            output_file,
-            schema: None,
-            engine_schema: None,
-            content: DataContentType::Data,
-            properties: HashMap::new(),
-            metadata: BTreeMap::new(),
-            overwrite: false,
-            key_metadata: None,
-            encryption_key: None,
-            aad_prefix: None,
-        }))
+    fn write_builder(&self) -> Self::WriterBuilder {
+        AvroWriteBuilder
     }
 }
 
-struct AvroReadBuilder {
-    input_file: InputFile,
-    split: Option<(u64, u64)>,
-    projected_schema: Option<SchemaRef>,
-    engine_projection: Option<ArrowSchemaRef>,
-    batch_size: Option<usize>,
-    id_to_constant: HashMap<i32, Literal>,
-    name_mapping: Option<Arc<NameMapping>>,
-    key_metadata: Option<Vec<u8>>,
-}
+/// Opens Avro files as Arrow record batch streams.
+pub struct AvroReadBuilder;
 
-#[async_trait::async_trait]
 impl FormatReadBuilder for AvroReadBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
+    type Reader = BoxBatchStream<RecordBatch>;
 
-    fn split(&mut self, start: u64, length: u64) {
-        self.split = Some((start, length));
-    }
-
-    fn project(&mut self, schema: SchemaRef) {
-        self.projected_schema = Some(schema);
-    }
-
-    fn engine_projection(&mut self, schema: ArrowSchemaRef) {
-        self.engine_projection = Some(schema);
-    }
-
-    fn batch_size(&mut self, batch_size: usize) {
-        self.batch_size = Some(batch_size);
-    }
-
-    fn id_to_constant(&mut self, constants: HashMap<i32, Literal>) {
-        self.id_to_constant.extend(constants);
-    }
-
-    fn name_mapping(&mut self, name_mapping: Arc<NameMapping>) {
-        self.name_mapping = Some(name_mapping);
-    }
-
-    fn key_metadata(&mut self, key_metadata: Vec<u8>) {
-        self.key_metadata = Some(key_metadata);
-    }
-
-    async fn build(self: Box<Self>) -> Result<BoxBatchStream<RecordBatch>> {
-        let Self {
+    async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
+        let ReaderBuilderContext {
             input_file,
             split,
             projected_schema,
@@ -190,7 +131,8 @@ impl FormatReadBuilder for AvroReadBuilder {
             id_to_constant,
             name_mapping,
             key_metadata,
-        } = *self;
+            ..
+        } = context;
 
         let raw_bytes = match key_metadata {
             Some(km_bytes) => {
@@ -257,7 +199,6 @@ impl FormatReadBuilder for AvroReadBuilder {
                     has_field_ids,
                     name_mapping.as_deref(),
                     projected_schema.as_deref(),
-                    &id_to_constant,
                 )?;
 
                 if project_pos {
@@ -305,7 +246,6 @@ fn rehydrate_avro_batch(
     has_field_ids: bool,
     name_mapping: Option<&NameMapping>,
     projected_schema: Option<&Schema>,
-    id_to_constant: &HashMap<i32, Literal>,
 ) -> Result<RecordBatch> {
     let num_rows = batch.num_rows();
     let struct_arr = StructArray::from(batch);
@@ -317,35 +257,15 @@ fn rehydrate_avro_batch(
         schema = assign_field_ids(schema, name_mapping)?;
     }
 
-    let mut fields: Vec<FieldRef> = schema.fields().to_vec();
-    let mut columns: Vec<ArrayRef> = hydrated_struct.columns().to_vec();
-
-    if !id_to_constant.is_empty() {
-        let mut kept_fields = Vec::with_capacity(fields.len());
-        let mut kept_cols = Vec::with_capacity(columns.len());
-        for (field, col) in fields.into_iter().zip(columns) {
-            let dominated_by_constant = field
-                .metadata()
-                .get(FIELD_ID_META_KEY)
-                .and_then(|v| v.parse::<i32>().ok())
-                .is_some_and(|id| id_to_constant.contains_key(&id));
-            if !dominated_by_constant {
-                kept_fields.push(field);
-                kept_cols.push(col);
-            }
-        }
-        fields = kept_fields;
-        columns = kept_cols;
-    }
-
-    let final_schema = Arc::new(ArrowSchema::new(fields));
     let options = RecordBatchOptions::new().with_row_count(Some(num_rows));
-    RecordBatch::try_new_with_options(final_schema, columns, &options).map_err(|e| {
-        Error::new(
-            ErrorKind::DataInvalid,
-            format!("Failed to construct Avro RecordBatch: {e}"),
-        )
-    })
+    RecordBatch::try_new_with_options(schema, hydrated_struct.columns().to_vec(), &options).map_err(
+        |e| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                format!("Failed to construct Avro RecordBatch: {e}"),
+            )
+        },
+    )
 }
 
 fn rehydrate_struct(
@@ -880,18 +800,8 @@ impl AvroFormat for IcebergAvroOcfFormat {
     }
 }
 
-struct AvroWriteBuilder {
-    output_file: OutputFile,
-    schema: Option<SchemaRef>,
-    engine_schema: Option<ArrowSchemaRef>,
-    content: DataContentType,
-    properties: HashMap<String, String>,
-    metadata: BTreeMap<String, String>,
-    overwrite: bool,
-    key_metadata: Option<StandardKeyMetadata>,
-    encryption_key: Option<SecureKey>,
-    aad_prefix: Option<Box<[u8]>>,
-}
+/// Opens single-file Avro writers for Arrow record batches.
+pub struct AvroWriteBuilder;
 
 fn parse_avro_compression(
     properties: &HashMap<String, String>,
@@ -1148,49 +1058,13 @@ fn rewrite_array_for_avro_writer(array: &ArrayRef, target_field: &Field) -> Resu
     }
 }
 
-#[async_trait::async_trait]
 impl FormatWriteBuilder for AvroWriteBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
+    type Writer = AvroFileAppender;
 
-    fn schema(&mut self, schema: SchemaRef) {
-        self.schema = Some(schema);
-    }
-
-    fn engine_schema(&mut self, schema: ArrowSchemaRef) {
-        self.engine_schema = Some(schema);
-    }
-
-    fn content(&mut self, content: DataContentType) {
-        self.content = content;
-    }
-
-    fn set(&mut self, key: String, value: String) {
-        self.properties.insert(key, value);
-    }
-
-    fn meta(&mut self, key: String, value: String) {
-        self.metadata.insert(key, value);
-    }
-
-    fn overwrite(&mut self) {
-        self.overwrite = true;
-    }
-
-    fn key_metadata(&mut self, key_metadata: StandardKeyMetadata) {
-        self.key_metadata = Some(key_metadata);
-    }
-
-    fn file_encryption_key(&mut self, encryption_key: SecureKey) {
-        self.encryption_key = Some(encryption_key);
-    }
-
-    fn aad_prefix(&mut self, aad_prefix: Box<[u8]>) {
-        self.aad_prefix = Some(aad_prefix);
-    }
-
-    async fn build(mut self: Box<Self>) -> Result<Box<dyn FileAppender<Data = RecordBatch>>> {
-        let schema = match (self.content, self.schema) {
+    async fn build(&self, mut context: WriterBuilderContext<Self::Schema>) -> Result<Self::Writer> {
+        let schema = match (context.content, context.schema) {
             (DataContentType::PositionDeletes, None) => position_delete_schema(),
             (DataContentType::PositionDeletes, Some(s)) => {
                 if s.as_struct() != position_delete_schema().as_struct() {
@@ -1210,13 +1084,13 @@ impl FormatWriteBuilder for AvroWriteBuilder {
             }
         };
 
-        ensure_output_writable(&self.output_file, self.overwrite).await?;
+        ensure_output_writable(&context.output_file, context.overwrite).await?;
         let key_metadata = resolve_encryption_key_metadata(
-            self.key_metadata,
-            self.encryption_key,
-            self.aad_prefix,
+            context.key_metadata,
+            context.encryption_key,
+            context.aad_prefix,
         )?;
-        let codec = parse_avro_compression(&self.properties, self.content)?;
+        let codec = parse_avro_compression(&context.properties, context.content)?;
 
         let avro_schema = schema_to_avro_schema("table", &schema)?;
         let mut avro_schema_val = serde_json::to_value(&avro_schema)?;
@@ -1226,7 +1100,8 @@ impl FormatWriteBuilder for AvroWriteBuilder {
         );
         let avro_schema_json = serde_json::to_string(&avro_schema_val)?;
 
-        self.metadata
+        context
+            .metadata
             .entry("iceberg.schema".to_string())
             .or_insert(serde_json::to_string(schema.as_ref())?);
 
@@ -1236,9 +1111,9 @@ impl FormatWriteBuilder for AvroWriteBuilder {
             .iter()
             .map(|f| Arc::new(rewrite_field_for_avro_writer(f)))
             .collect();
-        let mut schema_meta = HashMap::with_capacity(1 + self.metadata.len());
+        let mut schema_meta = HashMap::with_capacity(1 + context.metadata.len());
         schema_meta.insert(SCHEMA_METADATA_KEY.to_string(), avro_schema_json);
-        for (k, v) in &self.metadata {
+        for (k, v) in &context.metadata {
             schema_meta.insert(format!("{OCF_META_PREFIX}{k}"), v.clone());
         }
         let writer_arrow_schema =
@@ -1255,23 +1130,24 @@ impl FormatWriteBuilder for AvroWriteBuilder {
                 .with_source(e)
             })?;
 
-        Ok(Box::new(AvroFileAppender {
-            output_file: self.output_file,
+        Ok(AvroFileAppender {
+            output_file: context.output_file,
             target_arrow_schema,
             writer_arrow_schema,
-            engine_schema: self.engine_schema,
-            content: self.content,
+            engine_schema: context.engine_schema,
+            content: context.content,
             writer,
             current_row_num: 0,
             approx_payload_bytes: 0,
             key_metadata,
             min_delete_path: None,
             max_delete_path: None,
-        }))
+        })
     }
 }
 
-struct AvroFileAppender {
+/// Appends Arrow record batches to one Avro file.
+pub struct AvroFileAppender {
     output_file: OutputFile,
     target_arrow_schema: ArrowSchemaRef,
     writer_arrow_schema: ArrowSchemaRef,
@@ -1300,7 +1176,6 @@ impl AvroFileAppender {
     }
 }
 
-#[async_trait::async_trait]
 impl FileAppender for AvroFileAppender {
     type Data = RecordBatch;
 
@@ -1366,7 +1241,7 @@ impl FileAppender for AvroFileAppender {
         self.approx_payload_bytes
     }
 
-    async fn close(mut self: Box<Self>) -> Result<DataFileBuilder> {
+    async fn close(mut self) -> Result<DataFileBuilder> {
         self.writer.finish().map_err(|e| {
             Error::new(ErrorKind::Unexpected, "Failed to finish Avro OCF writer").with_source(e)
         })?;

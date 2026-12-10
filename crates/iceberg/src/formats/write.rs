@@ -19,22 +19,19 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
-use arrow_schema::SchemaRef as ArrowSchemaRef;
+use futures::Future;
 
-use super::FormatModelRegistry;
-use crate::encryption::{EncryptionManager, SecureKey, StandardKeyMetadata};
+use super::dynamic::{DynFileAppender, DynFormatWriteBuilder};
+use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::io::OutputFile;
 use crate::metadata_columns::RESERVED_FIELD_ID_DELETE_FILE_PATH;
 use crate::spec::{
-    DEFAULT_PARTITION_SPEC_ID, DataContentType, DataFile, DataFileBuilder, DataFileFormat,
-    PartitionSpec, PrimitiveLiteral, PrimitiveType, Schema, SchemaRef, SortOrder, Struct, Type,
+    DEFAULT_PARTITION_SPEC_ID, DataContentType, DataFile, DataFileBuilder, PartitionSpec,
+    PrimitiveLiteral, PrimitiveType, Schema, SchemaRef, SortOrder, Struct, Type,
 };
-use crate::writer::CurrentFileStatus;
 use crate::writer::base_writer::equality_delete_writer::validate_equality_ids;
 use crate::writer::base_writer::position_delete_writer::position_delete_schema;
-use crate::writer::file_writer::{FileWriter, FileWriterBuilder};
 use crate::{Error, ErrorKind, Result};
 
 /// Resolves the encryption key and AAD prefix for a single output file.
@@ -76,14 +73,13 @@ pub async fn ensure_output_writable(output_file: &OutputFile, overwrite: bool) -
     Ok(())
 }
 
-/// Format-level single-file writer produced by [`ModelWriteBuilder::build`].
-#[async_trait::async_trait]
+/// Writes records or batches to one physical file.
 pub trait FileAppender: Send + 'static {
     /// In-memory record or batch accepted by this appender.
     type Data: Send + 'static;
 
     /// Appends a batch or record to the open file.
-    async fn write(&mut self, data: &Self::Data) -> Result<()>;
+    fn write(&mut self, data: &Self::Data) -> impl Future<Output = Result<()>> + Send;
 
     /// Number of rows written to this file so far.
     fn current_row_num(&self) -> usize;
@@ -92,51 +88,72 @@ pub trait FileAppender: Send + 'static {
     fn current_written_size(&self) -> usize;
 
     /// Flushes and closes the file, returning its physical metadata and statistics.
-    async fn close(self: Box<Self>) -> Result<DataFileBuilder>;
+    fn close(self) -> impl Future<Output = Result<DataFileBuilder>> + Send;
 }
 
-/// Format-specific writer builder contract implemented by [`FormatModel`](super::FormatModel)s.
-#[async_trait::async_trait]
-pub trait FormatWriteBuilder: Send {
+/// Output file and options for one write.
+#[non_exhaustive]
+pub struct WriterBuilderContext<S> {
+    /// File to write.
+    pub output_file: OutputFile,
+    /// Iceberg schema of the file.
+    pub schema: Option<SchemaRef>,
+    /// Engine schema accepted by the writer.
+    pub engine_schema: Option<S>,
+    /// Iceberg content type to record in the file metadata.
+    pub content: DataContentType,
+    /// Format-specific properties.
+    pub properties: HashMap<String, String>,
+    /// Key-value entries to store in the file header or footer.
+    pub metadata: HashMap<String, String>,
+    /// Whether the target file may be overwritten.
+    pub overwrite: bool,
+    /// Key metadata for encrypting the file.
+    pub key_metadata: Option<StandardKeyMetadata>,
+    /// Data encryption key for the file.
+    pub encryption_key: Option<SecureKey>,
+    /// Additional authenticated data prefix for encryption.
+    pub aad_prefix: Option<Box<[u8]>>,
+}
+
+impl<S> WriterBuilderContext<S> {
+    /// Writes a new data file with the format's default options.
+    pub fn new(output_file: OutputFile) -> Self {
+        Self {
+            output_file,
+            schema: None,
+            engine_schema: None,
+            content: DataContentType::Data,
+            properties: HashMap::new(),
+            metadata: HashMap::new(),
+            overwrite: false,
+            key_metadata: None,
+            encryption_key: None,
+            aad_prefix: None,
+        }
+    }
+}
+
+/// Opens a typed file appender for one output file.
+pub trait FormatWriteBuilder: Send + Sync + 'static {
     /// In-memory record or batch type.
     type Data: Send + 'static;
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
+    /// File appender returned by this builder.
+    type Writer: FileAppender<Data = Self::Data>;
 
-    /// Sets the Iceberg schema of the file to write.
-    fn schema(&mut self, schema: SchemaRef);
-
-    /// Sets the engine-specific schema representation accepted by the writer.
-    fn engine_schema(&mut self, schema: Self::Schema);
-
-    /// Sets the target Iceberg file content type.
-    fn content(&mut self, content: DataContentType);
-
-    /// Sets a format-specific writer configuration property. Unknown keys are ignored.
-    fn set(&mut self, _key: String, _value: String) {}
-
-    /// Sets a key-value entry in the created file's metadata header or footer.
-    fn meta(&mut self, _key: String, _value: String) {}
-
-    /// Allows overwriting the target file if it already exists.
-    fn overwrite(&mut self);
-
-    /// Sets [`StandardKeyMetadata`] for encrypting the file.
-    fn key_metadata(&mut self, key_metadata: StandardKeyMetadata);
-
-    /// Sets the Data Encryption Key used to encrypt the file.
-    fn file_encryption_key(&mut self, encryption_key: SecureKey);
-
-    /// Sets the AAD prefix used when encrypting the file.
-    fn aad_prefix(&mut self, aad_prefix: Box<[u8]>);
-
-    /// Validates configuration and opens a [`FileAppender`].
-    async fn build(self: Box<Self>) -> Result<Box<dyn FileAppender<Data = Self::Data>>>;
+    /// Opens the output file using the supplied options.
+    fn build(
+        &self,
+        context: WriterBuilderContext<Self::Schema>,
+    ) -> impl Future<Output = Result<Self::Writer>> + Send;
 }
 
 /// Fluent builder for creating a format-specific [`FileAppender`].
 pub struct ModelWriteBuilder<D, S = ()> {
-    inner: Box<dyn FormatWriteBuilder<Data = D, Schema = S>>,
+    builder: Arc<dyn DynFormatWriteBuilder<Data = D, Schema = S>>,
+    context: WriterBuilderContext<S>,
 }
 
 impl<D, S> fmt::Debug for ModelWriteBuilder<D, S> {
@@ -150,32 +167,37 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    /// Wraps a format-specific [`FormatWriteBuilder`] implementation.
-    pub fn new(inner: Box<dyn FormatWriteBuilder<Data = D, Schema = S>>) -> Self {
-        Self { inner }
+    pub(crate) fn new(
+        builder: Arc<dyn DynFormatWriteBuilder<Data = D, Schema = S>>,
+        output_file: OutputFile,
+    ) -> Self {
+        Self {
+            builder,
+            context: WriterBuilderContext::new(output_file),
+        }
     }
 
     /// Sets the Iceberg schema of the file to write.
     pub fn schema(mut self, schema: SchemaRef) -> Self {
-        self.inner.schema(schema);
+        self.context.schema = Some(schema);
         self
     }
 
     /// Sets the engine-specific schema representation accepted by the writer.
     pub fn engine_schema(mut self, schema: S) -> Self {
-        self.inner.engine_schema(schema);
+        self.context.engine_schema = Some(schema);
         self
     }
 
     /// Sets the target Iceberg file content type.
     pub fn content(mut self, content: DataContentType) -> Self {
-        self.inner.content(content);
+        self.context.content = content;
         self
     }
 
     /// Sets a writer configuration property; unknown keys are ignored.
     pub fn set(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.inner.set(key.into(), value.into());
+        self.context.properties.insert(key.into(), value.into());
         self
     }
 
@@ -187,14 +209,14 @@ where
         V: Into<String>,
     {
         for (key, value) in properties {
-            self.inner.set(key.into(), value.into());
+            self.context.properties.insert(key.into(), value.into());
         }
         self
     }
 
     /// Sets a key-value entry in the created file's metadata.
     pub fn meta(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.inner.meta(key.into(), value.into());
+        self.context.metadata.insert(key.into(), value.into());
         self
     }
 
@@ -206,38 +228,38 @@ where
         V: Into<String>,
     {
         for (key, value) in properties {
-            self.inner.meta(key.into(), value.into());
+            self.context.metadata.insert(key.into(), value.into());
         }
         self
     }
 
     /// Allows overwriting the target file if it already exists.
     pub fn overwrite(mut self) -> Self {
-        self.inner.overwrite();
+        self.context.overwrite = true;
         self
     }
 
     /// Sets [`StandardKeyMetadata`] for encrypting the file.
     pub fn key_metadata(mut self, key_metadata: StandardKeyMetadata) -> Self {
-        self.inner.key_metadata(key_metadata);
+        self.context.key_metadata = Some(key_metadata);
         self
     }
 
     /// Sets the Data Encryption Key used to encrypt the file.
     pub fn with_file_encryption_key(mut self, encryption_key: SecureKey) -> Self {
-        self.inner.file_encryption_key(encryption_key);
+        self.context.encryption_key = Some(encryption_key);
         self
     }
 
     /// Sets the AAD prefix used when encrypting the file.
     pub fn with_aad_prefix(mut self, aad_prefix: impl Into<Box<[u8]>>) -> Self {
-        self.inner.aad_prefix(aad_prefix.into());
+        self.context.aad_prefix = Some(aad_prefix.into());
         self
     }
 
     /// Validates configuration and opens a [`FileAppender`].
-    pub async fn build(self) -> Result<Box<dyn FileAppender<Data = D>>> {
-        self.inner.build().await
+    pub async fn build(self) -> Result<Box<dyn DynFileAppender<Data = D>>> {
+        self.builder.build(self.context).await
     }
 }
 
@@ -490,7 +512,7 @@ where
 
 /// Single-file writer producing an Iceberg [`DataFile`] with [`DataContentType::Data`].
 pub struct DataWriter<D: Send + 'static> {
-    appender: Box<dyn FileAppender<Data = D>>,
+    appender: Box<dyn DynFileAppender<Data = D>>,
     metadata: ContentMetadata,
 }
 
@@ -691,7 +713,7 @@ where
 
 /// Single-file writer producing an Iceberg [`DataFile`] with [`DataContentType::EqualityDeletes`].
 pub struct EqualityDeleteWriter<D: Send + 'static> {
-    appender: Box<dyn FileAppender<Data = D>>,
+    appender: Box<dyn DynFileAppender<Data = D>>,
     metadata: ContentMetadata,
     equality_field_ids: Vec<i32>,
 }
@@ -849,7 +871,7 @@ where
 
 /// Single-file writer producing an Iceberg [`DataFile`] with [`DataContentType::PositionDeletes`].
 pub struct PositionDeleteWriter<D: Send + 'static> {
-    appender: Box<dyn FileAppender<Data = D>>,
+    appender: Box<dyn DynFileAppender<Data = D>>,
     metadata: ContentMetadata,
 }
 
@@ -902,180 +924,5 @@ impl<D: Send + 'static> PositionDeleteWriter<D> {
         };
         data_file.referenced_data_file = referenced;
         Ok(data_file)
-    }
-}
-
-/// [`FileWriterBuilder`] adapter backed by a [`FormatModelRegistry`] for Arrow [`RecordBatch`] writes.
-#[derive(Clone, Debug)]
-pub struct FormatFileWriterBuilder {
-    registry: FormatModelRegistry,
-    format: DataFileFormat,
-    schema: SchemaRef,
-    engine_schema: Option<ArrowSchemaRef>,
-    content: DataContentType,
-    properties: HashMap<String, String>,
-    metadata: HashMap<String, String>,
-    encryption_manager: Option<Arc<EncryptionManager>>,
-    overwrite: bool,
-}
-
-impl FormatFileWriterBuilder {
-    /// Creates a new [`FormatFileWriterBuilder`] using the default [`FormatModelRegistry`].
-    pub fn new(format: DataFileFormat, schema: SchemaRef) -> Self {
-        Self {
-            registry: FormatModelRegistry::default_registry().clone(),
-            format,
-            schema,
-            engine_schema: None,
-            content: DataContentType::Data,
-            properties: HashMap::new(),
-            metadata: HashMap::new(),
-            encryption_manager: None,
-            overwrite: false,
-        }
-    }
-
-    /// Overrides the [`FormatModelRegistry`] used to create writers.
-    pub fn with_registry(mut self, registry: FormatModelRegistry) -> Self {
-        self.registry = registry;
-        self
-    }
-
-    /// Sets the Arrow schema accepted by the writer.
-    pub fn with_engine_schema(mut self, engine_schema: ArrowSchemaRef) -> Self {
-        self.engine_schema = Some(engine_schema);
-        self
-    }
-
-    /// Sets the content type written by each file.
-    pub fn with_content(mut self, content: DataContentType) -> Self {
-        self.content = content;
-        self
-    }
-
-    /// Sets a writer configuration property.
-    pub fn with_property(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.properties.insert(key.into(), value.into());
-        self
-    }
-
-    /// Sets multiple writer configuration properties.
-    pub fn with_properties<I, K, V>(mut self, properties: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: Into<String>,
-        V: Into<String>,
-    {
-        for (k, v) in properties {
-            self.properties.insert(k.into(), v.into());
-        }
-        self
-    }
-
-    /// Sets a file-level metadata entry.
-    pub fn with_meta(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.metadata.insert(key.into(), value.into());
-        self
-    }
-
-    /// Sets the [`EncryptionManager`] used to generate per-file encryption keys.
-    pub fn with_encryption_manager(mut self, encryption_manager: Arc<EncryptionManager>) -> Self {
-        self.encryption_manager = Some(encryption_manager);
-        self
-    }
-
-    /// Allows overwriting target files if they already exist.
-    pub fn with_overwrite(mut self, overwrite: bool) -> Self {
-        self.overwrite = overwrite;
-        self
-    }
-}
-
-impl FileWriterBuilder for FormatFileWriterBuilder {
-    type R = FormatFileWriter;
-
-    async fn build(&self, output_file: OutputFile) -> Result<Self::R> {
-        let location = output_file.location().to_string();
-        let mut builder = self
-            .registry
-            .write_builder::<RecordBatch, ArrowSchemaRef>(self.format, output_file)?
-            .schema(self.schema.clone())
-            .content(self.content)
-            .set_all(
-                self.properties
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.as_str())),
-            )
-            .meta_all(self.metadata.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        if let Some(engine_schema) = &self.engine_schema {
-            builder = builder.engine_schema(engine_schema.clone());
-        }
-        if let Some(encryption_manager) = &self.encryption_manager {
-            builder = builder.key_metadata(encryption_manager.generate_key_metadata());
-        }
-        if self.overwrite {
-            builder = builder.overwrite();
-        }
-        Ok(FormatFileWriter {
-            location,
-            pending_builder: Some(builder),
-            appender: None,
-        })
-    }
-}
-
-/// [`FileWriter`] created by [`FormatFileWriterBuilder`].
-pub struct FormatFileWriter {
-    location: String,
-    pending_builder: Option<ModelWriteBuilder<RecordBatch, ArrowSchemaRef>>,
-    appender: Option<Box<dyn FileAppender<Data = RecordBatch>>>,
-}
-
-impl fmt::Debug for FormatFileWriter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FormatFileWriter")
-            .field("location", &self.location)
-            .finish_non_exhaustive()
-    }
-}
-
-impl FileWriter for FormatFileWriter {
-    async fn write(&mut self, batch: &RecordBatch) -> Result<()> {
-        if batch.num_rows() == 0 {
-            return Ok(());
-        }
-        if self.appender.is_none()
-            && let Some(builder) = self.pending_builder.take()
-        {
-            self.appender = Some(builder.build().await?);
-        }
-        if let Some(appender) = self.appender.as_mut() {
-            appender.write(batch).await
-        } else {
-            Ok(())
-        }
-    }
-
-    async fn close(mut self) -> Result<Vec<DataFileBuilder>> {
-        match self.appender.take() {
-            Some(appender) if appender.current_row_num() > 0 => Ok(vec![appender.close().await?]),
-            _ => Ok(vec![]),
-        }
-    }
-}
-
-impl CurrentFileStatus for FormatFileWriter {
-    fn current_file_path(&self) -> String {
-        self.location.clone()
-    }
-
-    fn current_row_num(&self) -> usize {
-        self.appender.as_ref().map_or(0, |a| a.current_row_num())
-    }
-
-    fn current_written_size(&self) -> usize {
-        self.appender
-            .as_ref()
-            .map_or(0, |a| a.current_written_size())
     }
 }

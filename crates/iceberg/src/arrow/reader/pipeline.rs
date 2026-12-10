@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use arrow_array::BooleanArray;
 use arrow_array::cast::AsArray;
-use arrow_array::{BooleanArray, RecordBatch};
 use arrow_buffer::BooleanBuffer;
 use arrow_schema::{DataType, Field, SchemaRef as ArrowSchemaRef};
 use arrow_select::filter::filter_record_batch;
@@ -42,11 +42,10 @@ use super::predicate_visitor::{
     residual_for_missing_fields,
 };
 use super::row_lineage::synthesize_row_id_column;
-use super::{
-    ArrowFileReader, ArrowReader, ParquetReadOptions, coerce_list_layouts, find_leaf_by_field_id,
-};
+use super::{ArrowFileReader, ArrowReader, ParquetReadOptions, coerce_list_layouts};
 use crate::arrow::build_partition_constant;
 use crate::arrow::caching_delete_file_loader::CachingDeleteFileLoader;
+use crate::arrow::format::{ArrowFormatReadBuilder, scan_read_builder};
 use crate::arrow::int96::coerce_int96_timestamps;
 use crate::arrow::record_batch_transformer::{RecordBatchTransformerBuilder, constants_map};
 use crate::arrow::scan_metrics::{CountingFileRead, ScanMetrics, ScanResult};
@@ -56,14 +55,12 @@ use crate::expr::BoundPredicate;
 use crate::expr::visitors::bloom_filter_evaluator::{
     BloomFilterEvaluator, ColumnBloomFilter, collect_bloom_filter_field_ids,
 };
-use crate::formats::FormatModelRegistry;
+use crate::formats::{FormatModelRegistry, ReadBuilder};
 use crate::io::{FileIO, FileMetadata, FileRead};
 use crate::metadata_columns::{
-    RESERVED_COL_NAME_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_COL_NAME_POS,
-    RESERVED_COL_NAME_ROW_ID, RESERVED_FIELD_ID_FILE,
-    RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_PARTITION,
-    RESERVED_FIELD_ID_POS, RESERVED_FIELD_ID_ROW_ID, RESERVED_FIELD_ID_SPEC_ID, get_metadata_field,
-    is_metadata_field,
+    RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_FILE, RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
+    RESERVED_FIELD_ID_PARTITION, RESERVED_FIELD_ID_POS, RESERVED_FIELD_ID_ROW_ID,
+    RESERVED_FIELD_ID_SPEC_ID, get_metadata_field, is_metadata_field,
 };
 use crate::runtime::Runtime;
 use crate::scan::{ArrowRecordBatchStream, FileScanTask, FileScanTaskStream};
@@ -171,10 +168,10 @@ impl FileScanTaskReader {
             return Ok(Box::pin(futures::stream::empty()));
         }
 
-        if task.data_file_format() != DataFileFormat::Parquet
-            || !self.format_model_registry.use_native_parquet_scan()
+        if let Some(reader) =
+            scan_read_builder(&self.format_model_registry, task.data_file_format())?
         {
-            return self.process_with_format_model(task).await;
+            return self.process_with_format_model(task, reader).await;
         }
 
         let should_load_page_index = (self.row_selection_enabled && task.predicate().is_some())
@@ -249,63 +246,27 @@ impl FileScanTaskReader {
             .project_field_ids()
             .contains(&RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER);
 
-        // Parquet leaf index of the physically-stored column, resolved by its embedded
-        // reserved field id. `find_leaf_by_field_id` tolerates id-less leaves (e.g. a
-        // Variant column's internal metadata/value leaves, which the spec requires to have
-        // no id), so an unprojected variant alongside a metadata column with correct ID does
-        // not hide it.
-        let phys_last_updated_seq_leaf = if project_last_updated_seq {
-            find_leaf_by_field_id(
-                record_batch_stream_builder.parquet_schema(),
+        let coalesce_last_updated_seq_leaf = if project_last_updated_seq
+            && task.first_row_id().is_some()
+            && task.data_sequence_number().is_some()
+        {
+            ArrowReader::parquet_row_lineage_leaf(
+                &record_batch_stream_builder,
                 RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
-            )
+                use_position_fallback,
+            )?
         } else {
             None
         };
-
-        // Present by name but not by the embedded id (only meaningful when no by-id column
-        // was found). An unthreadable shape we reject rather than coalesce incorrectly.
-        let last_updated_seq_present_by_name_only = project_last_updated_seq
-            && phys_last_updated_seq_leaf.is_none()
-            && record_batch_stream_builder
-                .schema()
-                .fields()
-                .iter()
-                .any(|f| f.name() == RESERVED_COL_NAME_LAST_UPDATED_SEQUENCE_NUMBER);
-
-        // Read the physical column only when first_row_id is set (with a data sequence
-        // number to fall back to). A null first_row_id drops the leaf and nulls the whole
-        // column below, discarding any per-row values the file carries -- matching Java
-        // (`ValueReaders.lastUpdated` nulls when the base row id is null).
-        let coalesce_last_updated_seq_leaf = phys_last_updated_seq_leaf
-            .filter(|_| task.first_row_id().is_some() && task.data_sequence_number().is_some());
-
-        let phys_row_id_leaf = if project_row_id {
-            find_leaf_by_field_id(
-                record_batch_stream_builder.parquet_schema(),
+        let coalesce_row_id_leaf = if project_row_id && task.first_row_id().is_some() {
+            ArrowReader::parquet_row_lineage_leaf(
+                &record_batch_stream_builder,
                 RESERVED_FIELD_ID_ROW_ID,
-            )
+                use_position_fallback,
+            )?
         } else {
             None
         };
-
-        // A column named `_row_id` that carries no embedded field id, in a file that DOES
-        // use embedded ids -- an unthreadable physically-stored `_row_id`, rejected below.
-        // Gated on `!use_position_fallback`: under positional fallback every column lacks an
-        // embedded id and synthetic ids are assigned by position, so a user column that
-        // happens to be named `_row_id` is real data, not a reserved metadata column.
-        let row_id_present_by_name_only = project_row_id
-            && !use_position_fallback
-            && phys_row_id_leaf.is_none()
-            && record_batch_stream_builder
-                .schema()
-                .fields()
-                .iter()
-                .any(|f| f.name() == RESERVED_COL_NAME_ROW_ID);
-
-        // Read the physical column only when first_row_id is set. A null first_row_id
-        // nulls the whole column below (matching Java `ValueReaders.rowIds`).
-        let coalesce_row_id_leaf = phys_row_id_leaf.filter(|_| task.first_row_id().is_some());
 
         // Filter out metadata fields for Parquet projection (they don't exist in files)
         let project_field_ids_without_metadata: Vec<i32> = task
@@ -399,19 +360,6 @@ impl FileScanTaskReader {
                                 RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
                                 datum,
                             )
-                        } else if last_updated_seq_present_by_name_only {
-                            // Present by name but without the embedded field id (name mapping /
-                            // positional fallback). The transformer keys the source column by
-                            // field id, so we can't thread it; no real writer produces this, so
-                            // reject loudly rather than silently overwrite with the constant.
-                            // Arm-local by design: only this arm reads the physical column, so
-                            // only here can a name-only column defeat us. The `(None, _)` arm
-                            // nulls the column without reading it, so it needs no such guard.
-                            return Err(Error::new(
-                                ErrorKind::FeatureUnsupported,
-                                "Reading a physically-stored _last_updated_sequence_number column \
-                             without an embedded field id is not supported",
-                            ));
                         } else {
                             // Column absent: derive it from the data sequence number.
                             record_batch_transformer_builder.with_constant(
@@ -437,19 +385,6 @@ impl FileScanTaskReader {
         }
 
         if project_row_id {
-            // A name-only physical `_row_id` can't be threaded (synthesis keys the leaf by
-            // its reserved field id). Reject only when `first_row_id` is set; otherwise the
-            // leaf is never read and `_row_id` is nulled out downstream (matching Java
-            // `ValueReaders.rowIds`), so a pre-v3 file with a user column named `_row_id`
-            // reads back as null rather than erroring.
-            if task.first_row_id().is_some() && row_id_present_by_name_only {
-                return Err(Error::new(
-                    ErrorKind::FeatureUnsupported,
-                    "Reading a physically-stored _row_id column without an embedded field id \
-                     is not supported",
-                ));
-            }
-
             // `_row_id` is synthesized downstream over the record-batch stream (see
             // `row_lineage::synthesize_row_id_column`); the transformer only passes the
             // resulting column through, like `_pos`.
@@ -768,7 +703,11 @@ impl FileScanTaskReader {
         Ok(result)
     }
 
-    async fn process_with_format_model(self, task: FileScanTask) -> Result<ArrowRecordBatchStream> {
+    async fn process_with_format_model(
+        self,
+        task: FileScanTask,
+        reader: ArrowFormatReadBuilder,
+    ) -> Result<ArrowRecordBatchStream> {
         let delete_filter_rx = self
             .delete_file_loader
             .load_deletes(task.deletes(), task.schema_ref());
@@ -820,6 +759,16 @@ impl FileScanTaskReader {
             .filter(|f| needed_data_ids.contains(&f.id))
             .cloned()
             .collect();
+        if task.first_row_id().is_some() {
+            for &id in task.project_field_ids() {
+                if matches!(
+                    id,
+                    RESERVED_FIELD_ID_ROW_ID | RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER
+                ) {
+                    read_fields.push(get_metadata_field(id)?.clone());
+                }
+            }
+        }
         if need_pos {
             read_fields.push(get_metadata_field(RESERVED_FIELD_ID_POS)?.clone());
         }
@@ -830,17 +779,26 @@ impl FileScanTaskReader {
                 .build()?,
         );
 
-        let input_file = self.file_io.new_input(task.data_file_path())?;
         self.scan_metrics
             .bytes_read_counter()
             .fetch_add(task.file_size_in_bytes(), Ordering::Relaxed);
 
-        let mut read_builder = self
-            .format_model_registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(task.data_file_format(), input_file)?
-            .project(read_schema)
-            .case_sensitive(task.case_sensitive());
+        let mut read_builder =
+            ReadBuilder::new(reader, self.file_io.new_input(task.data_file_path())?)
+                .project(read_schema)
+                .case_sensitive(task.case_sensitive());
 
+        if task.data_file_format() == DataFileFormat::Parquet {
+            read_builder = read_builder
+                .set(
+                    "iceberg.parquet.row-group-filtering-enabled",
+                    self.row_group_filtering_enabled.to_string(),
+                )
+                .set(
+                    "iceberg.parquet.row-selection-enabled",
+                    self.row_selection_enabled.to_string(),
+                );
+        }
         if task.start() != 0 || task.length() != 0 {
             read_builder = read_builder.split(task.start(), task.length());
         }
@@ -888,7 +846,7 @@ impl FileScanTaskReader {
         }
         if project_last_updated_seq {
             transformer_builder = match (task.first_row_id(), task.data_sequence_number()) {
-                (Some(_), Some(seq)) => transformer_builder.with_constant(
+                (Some(_), Some(seq)) => transformer_builder.with_coalesced_last_updated_seq_column(
                     RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
                     Datum::long(seq),
                 ),
@@ -1045,7 +1003,7 @@ impl ArrowReader {
         let positional = missing_ids && name_mapping.is_none();
         let mut schema = coerce_list_layouts(metadata.schema());
         if missing_ids {
-            schema = Some(crate::formats::arrow::assign_field_ids(
+            schema = Some(crate::arrow::assign_field_ids(
                 schema.unwrap_or_else(|| metadata.schema().clone()),
                 name_mapping,
             )?);

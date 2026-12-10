@@ -29,25 +29,23 @@ use arrow_avro::writer::AvroWriter;
 use arrow_schema::{DataType, Field, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use arrow_select::concat::concat_batches;
 use futures::TryStreamExt;
-use iceberg::arrow::schema_to_arrow_schema;
+use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::encryption::{SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
-use iceberg::formats::arrow::coerce_batch_to_arrow_schema;
-use iceberg::formats::{
-    FormatFileWriterBuilder, FormatModel, FormatModelRegistry, ModelWriteBuilder, ReadBuilder,
-};
-use iceberg::io::{FileIO, InputFile, LocalFsStorageFactory, OutputFile};
+use iceberg::formats::{FormatModel, FormatModelRegistry, FormatReadBuilder, ReaderBuilderContext};
+use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
 use iceberg::metadata_columns::{RESERVED_COL_NAME_POS, get_metadata_field};
 use iceberg::spec::{
     DataContentType, DataFileFormat, Datum, ListType, Literal, ManifestListWriter,
     ManifestWriterBuilder, MappedField, NameMapping, NestedField, NullOrder, PartitionSpec,
-    PrimitiveLiteral, PrimitiveType, Schema, SchemaRef, SortDirection, SortField, SortOrder,
-    Struct, StructType, Transform, Type,
+    PrimitiveType, Schema, SchemaRef, SortDirection, SortField, SortOrder, Struct, StructType,
+    Transform, Type,
 };
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 use iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
 use iceberg::writer::base_writer::position_delete_writer::position_delete_schema;
+use iceberg::writer::file_writer::FormatFileWriterBuilder;
 use iceberg::writer::file_writer::location_generator::{
     DefaultFileNameGenerator, DefaultLocationGenerator,
 };
@@ -588,10 +586,10 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
         .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
         .unwrap()
         .project(read_schema.clone())
-        .id_to_constant(HashMap::from([(
-            5,
-            Literal::Primitive(PrimitiveLiteral::String("US".to_string())),
-        )]))
+        .id_to_constant(HashMap::from([
+            (1, Literal::long(-1)),
+            (5, Literal::string("US")),
+        ]))
         .build()
         .await
         .unwrap()
@@ -1215,26 +1213,116 @@ async fn format_file_writer_builder_integrates_with_rolling_data_file_writer(
     assert_eq!(total_rows, 100);
 }
 
+#[rstest]
+#[case::stored(Some(100), true)]
+#[case::inherited(Some(100), false)]
+#[case::pre_v3(None, true)]
+#[tokio::test]
+async fn registered_parquet_scan_preserves_row_lineage(
+    #[case] first_row_id: Option<i64>,
+    #[case] stored: bool,
+) -> iceberg::Result<()> {
+    use iceberg::arrow::ArrowReaderBuilder;
+    use iceberg::metadata_columns::{
+        RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_ROW_ID,
+    };
+    use iceberg::scan::FileScanTask;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("lineage.parquet");
+    let ids = [
+        RESERVED_FIELD_ID_ROW_ID,
+        RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
+    ];
+    let batch = if stored {
+        let schema = Schema::builder()
+            .with_fields(vec![
+                get_metadata_field(ids[0])?.clone(),
+                get_metadata_field(ids[1])?.clone(),
+            ])
+            .build()?;
+        RecordBatch::try_new(Arc::new(schema_to_arrow_schema(&schema)?), vec![
+            Arc::new(Int64Array::from(vec![Some(5), None, Some(8)])),
+            Arc::new(Int64Array::from(vec![Some(50), None, Some(70)])),
+        ])?
+    } else {
+        simple_batch(&simple_schema(), vec![1, 2, 3], vec![None; 3])
+    };
+    let mut writer =
+        ArrowWriter::try_new(std::fs::File::create(&path).unwrap(), batch.schema(), None)?;
+    writer.write(&batch)?;
+    writer.close()?;
+
+    let task = FileScanTask::builder()
+        .with_file_size_in_bytes(path.metadata().unwrap().len())
+        .with_start(0)
+        .with_length(0)
+        .with_data_file_path(path.to_str().unwrap().to_owned())
+        .with_data_file_format(DataFileFormat::Parquet)
+        .with_schema(simple_schema())
+        .with_project_field_ids(ids.to_vec())
+        .with_first_row_id(first_row_id)
+        .with_data_sequence_number(Some(9))
+        .with_case_sensitive(true)
+        .build()?;
+    let scan = |registry, task| {
+        ArrowReaderBuilder::new(FileIO::new_with_fs(), iceberg::Runtime::current())
+            .with_format_model_registry(registry)
+            .build()
+            .read(Box::pin(futures::stream::iter([Ok(task)])))
+    };
+    let expected: Vec<RecordBatch> = scan(FormatModelRegistry::new(), task.clone())?
+        .stream()
+        .try_collect()
+        .await?;
+    let actual: Vec<RecordBatch> = scan(format_registry(), task)?
+        .stream()
+        .try_collect()
+        .await?;
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 struct TrackingParquetModel {
-    reads: Mutex<Vec<String>>,
+    reads: Arc<Mutex<Vec<String>>>,
+}
+
+struct TrackingReadBuilder(Arc<Mutex<Vec<String>>>);
+
+impl FormatReadBuilder for TrackingReadBuilder {
+    type Data = RecordBatch;
+    type Schema = ArrowSchemaRef;
+    type Reader = <iceberg_format_parquet::ParquetReadBuilder as FormatReadBuilder>::Reader;
+
+    async fn build(
+        &self,
+        context: ReaderBuilderContext<Self::Schema>,
+    ) -> iceberg::Result<Self::Reader> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(context.input_file.location().to_owned());
+        ParquetFormatModel.read_builder().build(context).await
+    }
 }
 
 impl FormatModel for TrackingParquetModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
+    type ReaderBuilder = TrackingReadBuilder;
+    type WriterBuilder = <ParquetFormatModel as FormatModel>::WriterBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
     }
 
-    fn read_builder(&self, input: InputFile) -> ReadBuilder<Self::Data, Self::Schema> {
-        self.reads.lock().unwrap().push(input.location().to_owned());
-        ParquetFormatModel.read_builder(input)
+    fn read_builder(&self) -> Self::ReaderBuilder {
+        TrackingReadBuilder(self.reads.clone())
     }
 
-    fn write_builder(&self, output: OutputFile) -> ModelWriteBuilder<Self::Data, Self::Schema> {
-        ParquetFormatModel.write_builder(output)
+    fn write_builder(&self) -> Self::WriterBuilder {
+        ParquetFormatModel.write_builder()
     }
 }
 
@@ -1270,14 +1358,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .await
         .unwrap();
 
-    let registry = if let Some(model) = &parquet_override {
-        let registry = FormatModelRegistry::new();
-        registry.register(model.clone()).unwrap();
-        registry.register(Arc::new(AvroFormatModel)).unwrap();
-        registry
-    } else {
-        format_registry()
-    };
+    let registry = format_registry();
     let file_io = table.file_io();
     let data_dir = format!("{}/data", table.metadata().location());
 
@@ -1443,11 +1524,16 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .unwrap();
     ml_writer.close().await.unwrap();
 
+    let scan_registry = FormatModelRegistry::new();
+    scan_registry.register(Arc::new(AvroFormatModel)).unwrap();
+    if let Some(model) = &parquet_override {
+        scan_registry.register(model.clone()).unwrap();
+    }
     let table = iceberg::table::Table::builder()
         .file_io(table.file_io().clone())
         .metadata(table.metadata_ref())
         .identifier(table.identifier().clone())
-        .format_model_registry(registry)
+        .format_model_registry(scan_registry)
         .runtime(iceberg::Runtime::try_current().unwrap())
         .disable_cache()
         .build()

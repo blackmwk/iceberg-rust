@@ -24,14 +24,15 @@ use futures::{StreamExt, TryStreamExt};
 use parquet::arrow::{PARQUET_FIELD_ID_META_KEY, ParquetRecordBatchStreamBuilder};
 
 use crate::arrow::ArrowReader;
+use crate::arrow::format::scan_read_builder;
 use crate::arrow::reader::ParquetReadOptions;
 use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
 use crate::arrow::scan_metrics::ScanMetrics;
 use crate::arrow::schema::try_get_field_id_from_metadata;
-use crate::formats::FormatModelRegistry;
+use crate::formats::{FormatModelRegistry, ReadBuilder};
 use crate::io::FileIO;
 use crate::scan::{ArrowRecordBatchStream, FileScanTaskDeleteFile};
-use crate::spec::{DataContentType, DataFileFormat, Schema, SchemaRef, prune_columns};
+use crate::spec::{DataContentType, Schema, SchemaRef, prune_columns};
 use crate::writer::base_writer::position_delete_writer::position_delete_schema;
 use crate::{Error, ErrorKind, Result};
 
@@ -91,9 +92,8 @@ impl BasicDeleteFileLoader {
         &self,
         task: &FileScanTaskDeleteFile,
     ) -> Result<ArrowRecordBatchStream> {
-        if task.file_format() == DataFileFormat::Parquet
-            && self.format_model_registry.use_native_parquet_scan()
-        {
+        let Some(reader) = scan_read_builder(&self.format_model_registry, task.file_format())?
+        else {
             return self
                 .parquet_to_batch_stream(
                     task.file_path(),
@@ -101,20 +101,18 @@ impl BasicDeleteFileLoader {
                     task.key_metadata(),
                 )
                 .await;
-        }
+        };
 
         let input_file = self.file_io.new_input(task.file_path())?;
         let file_size = match task.file_size_in_bytes() {
-            Some(s) => s,
+            Some(size) => size,
             None => input_file.metadata().await?.size,
         };
         self.scan_metrics
             .bytes_read_counter()
             .fetch_add(file_size, std::sync::atomic::Ordering::Relaxed);
 
-        let mut builder = self
-            .format_model_registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(task.file_format(), input_file)?;
+        let mut builder = ReadBuilder::new(reader, input_file);
         if task.file_type() == DataContentType::PositionDeletes {
             builder = builder.project(position_delete_schema());
         }

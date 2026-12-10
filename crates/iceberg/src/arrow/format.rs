@@ -31,10 +31,28 @@ use crate::Result;
 use crate::arrow::record_batch_transformer::{RecordBatchTransformerBuilder, StructConstant};
 use crate::arrow::{RecordBatchTransformer, schema_to_arrow_schema};
 use crate::error::invalid_data;
+use crate::formats::FormatModelRegistry;
+use crate::formats::dynamic::DynFormatReadBuilder;
 use crate::metadata_columns::{
     RESERVED_FIELD_ID_PARTITION, RESERVED_FIELD_ID_POS, get_metadata_field,
 };
-use crate::spec::{Datum, Literal, NameMapping, Schema, SchemaRef, Type};
+use crate::spec::{DataFileFormat, Datum, Literal, NameMapping, Schema, SchemaRef, Type};
+
+pub(crate) type ArrowFormatReadBuilder =
+    Arc<dyn DynFormatReadBuilder<Data = RecordBatch, Schema = ArrowSchemaRef>>;
+
+pub(crate) fn scan_read_builder(
+    registry: &FormatModelRegistry,
+    format: DataFileFormat,
+) -> Result<Option<ArrowFormatReadBuilder>> {
+    if format == DataFileFormat::Parquet {
+        Ok(registry
+            .get_model(format)?
+            .map(|model| model.read_builder()))
+    } else {
+        Ok(Some(registry.model(format)?.read_builder()))
+    }
+}
 
 fn field_id_opt(field: &Field) -> Option<i32> {
     field

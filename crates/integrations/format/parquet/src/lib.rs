@@ -40,21 +40,18 @@ use arrow_schema::SchemaRef as ArrowSchemaRef;
 use futures::StreamExt;
 use iceberg::arrow::{
     ArrowReader, ArrowReaderOptions, ParquetReadOptions, RecordBatchTransformer,
-    schema_to_arrow_schema,
+    cast_batch_to_engine_projection, coerce_batch_to_arrow_schema, schema_to_arrow_schema,
 };
-use iceberg::encryption::{SecureKey, StandardKeyMetadata};
-use iceberg::expr::BoundPredicate;
-use iceberg::formats::arrow::{cast_batch_to_engine_projection, coerce_batch_to_arrow_schema};
 use iceberg::formats::{
     BoxBatchStream, FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder,
-    ModelWriteBuilder, ReadBuilder, ensure_output_writable, resolve_encryption_key_metadata,
+    ReaderBuilderContext, WriterBuilderContext, ensure_output_writable,
+    resolve_encryption_key_metadata,
 };
-use iceberg::io::{InputFile, OutputFile};
-use iceberg::metadata_columns::{RESERVED_FIELD_ID_POS, is_metadata_field};
-use iceberg::spec::{
-    DataContentType, DataFileBuilder, DataFileFormat, Literal, NameMapping, SchemaRef,
-    TableProperties,
+use iceberg::metadata_columns::{
+    RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_POS,
+    RESERVED_FIELD_ID_ROW_ID, is_metadata_field,
 };
+use iceberg::spec::{DataContentType, DataFileBuilder, DataFileFormat, SchemaRef, TableProperties};
 use iceberg::writer::CurrentFileStatus;
 use iceberg::writer::base_writer::position_delete_writer::{
     position_delete_schema, validate_position_delete_batch,
@@ -78,105 +75,32 @@ impl ParquetFormatModel {
 impl FormatModel for ParquetFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
+    type ReaderBuilder = ParquetReadBuilder;
+    type WriterBuilder = ParquetWriteBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
     }
 
-    fn supports_native_scan(&self) -> bool {
-        true
+    fn read_builder(&self) -> Self::ReaderBuilder {
+        ParquetReadBuilder
     }
 
-    fn read_builder(&self, input_file: InputFile) -> ReadBuilder<RecordBatch, ArrowSchemaRef> {
-        ReadBuilder::new(Box::new(ParquetReadBuilder {
-            input_file,
-            split: None,
-            projected_schema: None,
-            engine_projection: None,
-            filter: None,
-            batch_size: None,
-            id_to_constant: HashMap::new(),
-            name_mapping: None,
-            key_metadata: None,
-            properties: HashMap::new(),
-        }))
-    }
-
-    fn write_builder(
-        &self,
-        output_file: OutputFile,
-    ) -> ModelWriteBuilder<RecordBatch, ArrowSchemaRef> {
-        ModelWriteBuilder::new(Box::new(ParquetWriteBuilder {
-            output_file,
-            schema: None,
-            engine_schema: None,
-            content: DataContentType::Data,
-            properties: HashMap::new(),
-            metadata: HashMap::new(),
-            overwrite: false,
-            key_metadata: None,
-            encryption_key: None,
-            aad_prefix: None,
-        }))
+    fn write_builder(&self) -> Self::WriterBuilder {
+        ParquetWriteBuilder
     }
 }
 
-struct ParquetReadBuilder {
-    input_file: InputFile,
-    split: Option<(u64, u64)>,
-    projected_schema: Option<SchemaRef>,
-    engine_projection: Option<ArrowSchemaRef>,
-    filter: Option<BoundPredicate>,
-    batch_size: Option<usize>,
-    id_to_constant: HashMap<i32, Literal>,
-    name_mapping: Option<Arc<NameMapping>>,
-    key_metadata: Option<Vec<u8>>,
-    properties: HashMap<String, String>,
-}
+/// Opens Parquet files as Arrow record batch streams.
+pub struct ParquetReadBuilder;
 
-#[async_trait::async_trait]
 impl FormatReadBuilder for ParquetReadBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
+    type Reader = BoxBatchStream<RecordBatch>;
 
-    fn split(&mut self, start: u64, length: u64) {
-        self.split = Some((start, length));
-    }
-
-    fn project(&mut self, schema: SchemaRef) {
-        self.projected_schema = Some(schema);
-    }
-
-    fn engine_projection(&mut self, schema: ArrowSchemaRef) {
-        self.engine_projection = Some(schema);
-    }
-
-    fn filter(&mut self, predicate: BoundPredicate) {
-        self.filter = Some(predicate);
-    }
-
-    fn set(&mut self, key: String, value: String) {
-        self.properties.insert(key, value);
-    }
-
-    fn batch_size(&mut self, batch_size: usize) {
-        self.batch_size = Some(batch_size);
-    }
-
-    fn id_to_constant(&mut self, constants: HashMap<i32, Literal>) {
-        self.id_to_constant.extend(constants);
-    }
-
-    fn name_mapping(&mut self, name_mapping: Arc<NameMapping>) {
-        self.name_mapping = Some(name_mapping);
-    }
-
-    fn key_metadata(&mut self, key_metadata: Vec<u8>) {
-        self.key_metadata = Some(key_metadata);
-    }
-
-    async fn build(self: Box<Self>) -> Result<BoxBatchStream<RecordBatch>> {
-        let Self {
+    async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
+        let ReaderBuilderContext {
             input_file,
             projected_schema,
             split,
@@ -187,7 +111,8 @@ impl FormatReadBuilder for ParquetReadBuilder {
             batch_size,
             properties,
             id_to_constant,
-        } = *self;
+            ..
+        } = context;
         let file_meta = input_file.metadata().await?;
         let file_read = input_file.reader().await?;
 
@@ -220,7 +145,7 @@ impl FormatReadBuilder for ParquetReadBuilder {
             .iter()
             .flat_map(|schema| schema.as_struct().fields())
             .map(|field| field.id)
-            .filter(|id| !is_metadata_field(*id) && !id_to_constant.contains_key(id))
+            .filter(|id| !is_metadata_field(*id))
             .collect();
         let install_row_number = projected_schema.as_ref().is_some_and(|schema| {
             schema.field_by_id(RESERVED_FIELD_ID_POS).is_some() || data_field_ids.is_empty()
@@ -234,7 +159,7 @@ impl FormatReadBuilder for ParquetReadBuilder {
         let mut builder = ParquetRecordBatchStreamBuilder::new_with_metadata(file_reader, metadata);
 
         if let Some(schema) = &projected_schema {
-            let mask = if data_field_ids.is_empty() {
+            let mut mask = if data_field_ids.is_empty() {
                 ProjectionMask::none(builder.parquet_schema().num_columns())
             } else {
                 ArrowReader::get_arrow_projection_mask(
@@ -245,6 +170,17 @@ impl FormatReadBuilder for ParquetReadBuilder {
                     positional,
                 )?
             };
+            for id in [
+                RESERVED_FIELD_ID_ROW_ID,
+                RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
+            ] {
+                if schema.field_by_id(id).is_some()
+                    && let Some(leaf) =
+                        ArrowReader::parquet_row_lineage_leaf(&builder, id, positional)?
+                {
+                    mask.union(&ProjectionMask::leaves(builder.parquet_schema(), [leaf]));
+                }
+            }
             builder = builder.with_projection(mask);
         }
         if let Some(size) = batch_size {
@@ -293,18 +229,8 @@ impl FormatReadBuilder for ParquetReadBuilder {
     }
 }
 
-struct ParquetWriteBuilder {
-    output_file: OutputFile,
-    schema: Option<SchemaRef>,
-    engine_schema: Option<ArrowSchemaRef>,
-    content: DataContentType,
-    properties: HashMap<String, String>,
-    metadata: HashMap<String, String>,
-    overwrite: bool,
-    key_metadata: Option<StandardKeyMetadata>,
-    encryption_key: Option<SecureKey>,
-    aad_prefix: Option<Box<[u8]>>,
-}
+/// Opens single-file Parquet writers for Arrow record batches.
+pub struct ParquetWriteBuilder;
 
 const DELETE_PROPERTY_OVERRIDES: &[(&str, &str)] = &[
     (
@@ -362,49 +288,13 @@ fn parquet_writer_builder(
     Ok(builder)
 }
 
-#[async_trait::async_trait]
 impl FormatWriteBuilder for ParquetWriteBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
+    type Writer = ParquetFileAppender;
 
-    fn schema(&mut self, schema: SchemaRef) {
-        self.schema = Some(schema);
-    }
-
-    fn engine_schema(&mut self, schema: ArrowSchemaRef) {
-        self.engine_schema = Some(schema);
-    }
-
-    fn content(&mut self, content: DataContentType) {
-        self.content = content;
-    }
-
-    fn set(&mut self, key: String, value: String) {
-        self.properties.insert(key, value);
-    }
-
-    fn meta(&mut self, key: String, value: String) {
-        self.metadata.insert(key, value);
-    }
-
-    fn overwrite(&mut self) {
-        self.overwrite = true;
-    }
-
-    fn key_metadata(&mut self, key_metadata: StandardKeyMetadata) {
-        self.key_metadata = Some(key_metadata);
-    }
-
-    fn file_encryption_key(&mut self, encryption_key: SecureKey) {
-        self.encryption_key = Some(encryption_key);
-    }
-
-    fn aad_prefix(&mut self, aad_prefix: Box<[u8]>) {
-        self.aad_prefix = Some(aad_prefix);
-    }
-
-    async fn build(self: Box<Self>) -> Result<Box<dyn FileAppender<Data = RecordBatch>>> {
-        let schema = match (self.content, self.schema) {
+    async fn build(&self, context: WriterBuilderContext<Self::Schema>) -> Result<Self::Writer> {
+        let schema = match (context.content, context.schema) {
             (DataContentType::PositionDeletes, None) => position_delete_schema(),
             (DataContentType::PositionDeletes, Some(s)) => {
                 if s.as_struct() != position_delete_schema().as_struct() {
@@ -424,33 +314,37 @@ impl FormatWriteBuilder for ParquetWriteBuilder {
             }
         };
 
-        ensure_output_writable(&self.output_file, self.overwrite).await?;
+        ensure_output_writable(&context.output_file, context.overwrite).await?;
         let key_metadata = resolve_encryption_key_metadata(
-            self.key_metadata,
-            self.encryption_key,
-            self.aad_prefix,
+            context.key_metadata,
+            context.encryption_key,
+            context.aad_prefix,
         )?;
         let target_arrow_schema = Arc::new(schema_to_arrow_schema(&schema)?);
-        let writer =
-            parquet_writer_builder(&self.properties, &self.metadata, self.content, schema)?
-                .build_with_key_metadata(self.output_file, key_metadata)?;
-        Ok(Box::new(ParquetFileAppender {
+        let writer = parquet_writer_builder(
+            &context.properties,
+            &context.metadata,
+            context.content,
+            schema,
+        )?
+        .build_with_key_metadata(context.output_file, key_metadata)?;
+        Ok(ParquetFileAppender {
             writer,
             target_arrow_schema,
-            engine_schema: self.engine_schema,
-            content: self.content,
-        }))
+            engine_schema: context.engine_schema,
+            content: context.content,
+        })
     }
 }
 
-struct ParquetFileAppender {
+/// Appends Arrow record batches to one Parquet file.
+pub struct ParquetFileAppender {
     writer: ParquetWriter,
     target_arrow_schema: ArrowSchemaRef,
     engine_schema: Option<ArrowSchemaRef>,
     content: DataContentType,
 }
 
-#[async_trait::async_trait]
 impl FileAppender for ParquetFileAppender {
     type Data = RecordBatch;
 
@@ -474,7 +368,7 @@ impl FileAppender for ParquetFileAppender {
         self.writer.current_written_size()
     }
 
-    async fn close(self: Box<Self>) -> Result<DataFileBuilder> {
+    async fn close(self) -> Result<DataFileBuilder> {
         let mut builder = self.writer.close_file().await?;
         builder.content(self.content);
         Ok(builder)

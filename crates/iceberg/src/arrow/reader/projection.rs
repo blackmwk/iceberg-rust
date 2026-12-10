@@ -27,15 +27,19 @@ use std::sync::Arc;
 use arrow_schema::{
     DataType, Field, FieldRef, Fields, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef,
 };
-use parquet::arrow::{PARQUET_FIELD_ID_META_KEY, ProjectionMask};
+use parquet::arrow::{PARQUET_FIELD_ID_META_KEY, ParquetRecordBatchStreamBuilder, ProjectionMask};
 use parquet::schema::types::{SchemaDescriptor, Type as ParquetType};
 
-use super::{ArrowReader, CollectFieldIdVisitor};
+use super::{ArrowFileReader, ArrowReader, CollectFieldIdVisitor};
 use crate::arrow::schema::validate_variant_storage;
 use crate::arrow::{VariantExtensionType, arrow_schema_to_schema, arrow_type_to_type};
 use crate::error::{Result, invalid_data};
 use crate::expr::BoundPredicate;
 use crate::expr::visitors::bound_predicate_visitor::visit;
+use crate::metadata_columns::{
+    RESERVED_COL_NAME_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_COL_NAME_ROW_ID,
+    RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_ROW_ID,
+};
 use crate::spec::{
     LIST_FIELD_NAME, MAP_KEY_FIELD_NAME, MAP_VALUE_FIELD_NAME, MappedField, NameMapping,
     NestedField, PrimitiveType, Schema, Type,
@@ -43,6 +47,43 @@ use crate::spec::{
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
+    /// Locates a stored row lineage column by its embedded Iceberg field ID.
+    pub fn parquet_row_lineage_leaf(
+        reader: &ParquetRecordBatchStreamBuilder<ArrowFileReader>,
+        field_id: i32,
+        positional: bool,
+    ) -> Result<Option<usize>> {
+        let field_name = match field_id {
+            RESERVED_FIELD_ID_ROW_ID => RESERVED_COL_NAME_ROW_ID,
+            RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER => {
+                RESERVED_COL_NAME_LAST_UPDATED_SEQUENCE_NUMBER
+            }
+            _ => {
+                return Err(invalid_data!(
+                    "Expected a row lineage field ID, got {field_id}"
+                ));
+            }
+        };
+        let leaf = find_leaf_by_field_id(reader.parquet_schema(), field_id);
+        // With positional IDs a user column named _row_id is ordinary data.
+        if leaf.is_none()
+            && !(positional && field_id == RESERVED_FIELD_ID_ROW_ID)
+            && reader
+                .schema()
+                .fields()
+                .iter()
+                .any(|field| field.name() == field_name)
+        {
+            return Err(Error::new(
+                ErrorKind::FeatureUnsupported,
+                format!(
+                    "Reading a physically-stored {field_name} column without an embedded field id is not supported"
+                ),
+            ));
+        }
+        Ok(leaf)
+    }
+
     pub(crate) fn build_field_id_set_and_map(
         parquet_schema: &SchemaDescriptor,
         arrow_schema: &ArrowSchemaRef,
@@ -517,10 +558,7 @@ pub(super) fn build_field_id_map(
 /// and id-less leaves, e.g. a Variant column whose internal metadata/value leaves are
 /// required by the spec to have no field id, alongside a reserved metadata column that
 /// does carry its id.
-pub(super) fn find_leaf_by_field_id(
-    parquet_schema: &SchemaDescriptor,
-    field_id: i32,
-) -> Option<usize> {
+fn find_leaf_by_field_id(parquet_schema: &SchemaDescriptor, field_id: i32) -> Option<usize> {
     parquet_schema.columns().iter().position(|col| {
         matches!(
             col.self_type(),

@@ -20,12 +20,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use arrow_array::RecordBatch;
-use arrow_schema::SchemaRef as ArrowSchemaRef;
-
+use super::dynamic::DynFormatModel;
 use super::{
-    DataWriteBuilder, EqualityDeleteWriteBuilder, FormatModel, ModelWriteBuilder,
-    PositionDeleteWriteBuilder, ReadBuilder,
+    DataWriteBuilder, EqualityDeleteWriteBuilder, ModelWriteBuilder, PositionDeleteWriteBuilder,
+    ReadBuilder,
 };
 use crate::error::invalid_data;
 use crate::io::{InputFile, OutputFile};
@@ -36,7 +34,6 @@ struct RegisteredModel {
     data_type_name: &'static str,
     schema_type_id: TypeId,
     schema_type_name: &'static str,
-    supports_native_scan: bool,
     model: Arc<dyn Any + Send + Sync>,
 }
 
@@ -51,7 +48,7 @@ impl fmt::Debug for RegisteredModel {
 
 static DEFAULT_REGISTRY: LazyLock<FormatModelRegistry> = LazyLock::new(FormatModelRegistry::new);
 
-/// Registry mapping `(DataFileFormat, D)` pairs to [`FormatModel`] implementations.
+/// Registry mapping `(DataFileFormat, D)` pairs to [`FormatModel`](super::FormatModel) implementations.
 #[derive(Clone, Debug, Default)]
 pub struct FormatModelRegistry {
     models: Arc<RwLock<HashMap<(DataFileFormat, TypeId), RegisteredModel>>>,
@@ -68,19 +65,18 @@ impl FormatModelRegistry {
         &DEFAULT_REGISTRY
     }
 
-    /// Registers a [`FormatModel`].
+    /// Registers a [`FormatModel`](super::FormatModel).
     ///
     /// # Errors
     ///
     /// Returns [`ErrorKind::DataInvalid`] if a model is already registered for
     /// `(model.format(), TypeId::of::<D>())`.
-    pub fn register<D, S>(&self, model: Arc<dyn FormatModel<Data = D, Schema = S>>) -> Result<()>
+    pub fn register<D, S>(&self, model: Arc<dyn DynFormatModel<Data = D, Schema = S>>) -> Result<()>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
         let format = model.format();
-        let supports_native_scan = model.supports_native_scan();
         let key = (format, TypeId::of::<D>());
         let mut guard = self
             .models
@@ -98,13 +94,12 @@ impl FormatModelRegistry {
             data_type_name: type_name::<D>(),
             schema_type_id: TypeId::of::<S>(),
             schema_type_name: type_name::<S>(),
-            supports_native_scan,
             model: Arc::new(model),
         });
         Ok(())
     }
 
-    /// Looks up the [`FormatModel`] registered for `format` and `D`.
+    /// Looks up the [`FormatModel`](super::FormatModel) registered for `format` and `D`.
     ///
     /// # Errors
     ///
@@ -113,7 +108,26 @@ impl FormatModelRegistry {
     pub fn model<D, S>(
         &self,
         format: DataFileFormat,
-    ) -> Result<Arc<dyn FormatModel<Data = D, Schema = S>>>
+    ) -> Result<Arc<dyn DynFormatModel<Data = D, Schema = S>>>
+    where
+        D: Send + 'static,
+        S: Send + Sync + 'static,
+    {
+        self.get_model(format)?.ok_or_else(|| {
+            Error::new(
+                ErrorKind::FeatureUnsupported,
+                format!(
+                    "Format model is not registered for format={format} and data_type={}",
+                    type_name::<D>()
+                ),
+            )
+        })
+    }
+
+    pub(crate) fn get_model<D, S>(
+        &self,
+        format: DataFileFormat,
+    ) -> Result<Option<Arc<dyn DynFormatModel<Data = D, Schema = S>>>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
@@ -123,15 +137,9 @@ impl FormatModelRegistry {
             .models
             .read()
             .expect("FormatModelRegistry lock poisoned");
-        let entry = guard.get(&key).ok_or_else(|| {
-            Error::new(
-                ErrorKind::FeatureUnsupported,
-                format!(
-                    "Format model is not registered for format={format} and data_type={}",
-                    type_name::<D>()
-                ),
-            )
-        })?;
+        let Some(entry) = guard.get(&key) else {
+            return Ok(None);
+        };
         if entry.schema_type_id != TypeId::of::<S>() {
             return Err(invalid_data!(
                 "Format model for format={format} and data_type={} expects schema_type={}, got {}",
@@ -142,8 +150,9 @@ impl FormatModelRegistry {
         }
         entry
             .model
-            .downcast_ref::<Arc<dyn FormatModel<Data = D, Schema = S>>>()
+            .downcast_ref::<Arc<dyn DynFormatModel<Data = D, Schema = S>>>()
             .cloned()
+            .map(Some)
             .ok_or_else(|| {
                 Error::new(
                     ErrorKind::Unexpected,
@@ -165,7 +174,10 @@ impl FormatModelRegistry {
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        Ok(self.model::<D, S>(format)?.read_builder(input_file))
+        Ok(ReadBuilder::new(
+            self.model::<D, S>(format)?.read_builder(),
+            input_file,
+        ))
     }
 
     /// Creates a physical [`ModelWriteBuilder`] for `format` and `output_file`.
@@ -178,7 +190,10 @@ impl FormatModelRegistry {
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        Ok(self.model::<D, S>(format)?.write_builder(output_file))
+        Ok(ModelWriteBuilder::new(
+            self.model::<D, S>(format)?.write_builder(),
+            output_file,
+        ))
     }
 
     /// Creates a [`DataWriteBuilder`] for writing a [`DataFile`](crate::spec::DataFile) in `format`.
@@ -224,15 +239,5 @@ impl FormatModelRegistry {
         Ok(PositionDeleteWriteBuilder::new(
             self.write_builder::<D, S>(format, output_file)?,
         ))
-    }
-
-    pub(crate) fn use_native_parquet_scan(&self) -> bool {
-        self.models
-            .read()
-            .expect("FormatModelRegistry lock poisoned")
-            .get(&(DataFileFormat::Parquet, TypeId::of::<RecordBatch>()))
-            .is_none_or(|entry| {
-                entry.schema_type_id == TypeId::of::<ArrowSchemaRef>() && entry.supports_native_scan
-            })
     }
 }

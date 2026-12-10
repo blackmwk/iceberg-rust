@@ -47,7 +47,6 @@ pub use file_reader::ArrowFileReader;
 pub use options::{ArrowReaderOptions, ParquetReadOptions};
 pub(crate) use predicate_visitor::residual_for_missing_fields_with_constants;
 use predicate_visitor::{CollectFieldIdVisitor, PredicateConverter};
-use projection::find_leaf_by_field_id;
 pub(crate) use projection::{
     add_fallback_field_ids_to_arrow_schema, apply_name_mapping_to_arrow_schema, coerce_list_layouts,
 };
@@ -71,7 +70,8 @@ impl ArrowReaderBuilder {
         }
     }
 
-    /// Sets the [`FormatModelRegistry`] used when reading data and delete files.
+    /// Uses registered Arrow models for data and delete files, with the built-in
+    /// Parquet scanner as the fallback when the registry has no Parquet model for Arrow batches.
     pub fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
         self.format_model_registry = registry;
         self

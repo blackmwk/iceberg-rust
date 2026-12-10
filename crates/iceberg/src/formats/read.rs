@@ -20,62 +20,97 @@ use std::fmt;
 use std::sync::Arc;
 
 use futures::stream::BoxStream;
+use futures::{Future, Stream};
 
+use super::dynamic::DynFormatReadBuilder;
 use crate::Result;
 use crate::expr::BoundPredicate;
+use crate::io::InputFile;
 use crate::spec::{Literal, NameMapping, SchemaRef};
 
 /// Boxed async stream of batches or records yielded by a format reader.
 pub type BoxBatchStream<D> = BoxStream<'static, Result<D>>;
 
-/// Format-specific reader builder contract implemented by [`FormatModel`](super::FormatModel)s.
-#[async_trait::async_trait]
-pub trait FormatReadBuilder: Send {
+/// Stream of records or batches decoded from one file.
+pub trait Reader: Stream<Item = Result<Self::Data>> + Send + 'static {
+    /// In-memory record or batch yielded by the stream.
+    type Data: Send + 'static;
+}
+
+impl<D, R> Reader for R
+where
+    D: Send + 'static,
+    R: Stream<Item = Result<D>> + Send + 'static,
+{
+    type Data = D;
+}
+
+/// Input file and options for one read.
+#[non_exhaustive]
+pub struct ReaderBuilderContext<S> {
+    /// File to read.
+    pub input_file: InputFile,
+    /// Byte range given as (start, length).
+    pub split: Option<(u64, u64)>,
+    /// Iceberg schema to project.
+    pub projected_schema: Option<SchemaRef>,
+    /// Engine schema to project.
+    pub engine_projection: Option<S>,
+    /// Whether field matching and predicate binding are case-sensitive.
+    pub case_sensitive: bool,
+    /// Best-effort pushdown predicate. Callers apply residuals for exact filtering.
+    pub filter: Option<BoundPredicate>,
+    /// Format-specific properties.
+    pub properties: HashMap<String, String>,
+    /// Target number of records per batch.
+    pub batch_size: Option<usize>,
+    /// Metadata-derived constant values keyed by Iceberg field ID.
+    pub id_to_constant: HashMap<i32, Literal>,
+    /// Field ID mapping for files without embedded IDs.
+    pub name_mapping: Option<Arc<NameMapping>>,
+    /// Encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decryption.
+    pub key_metadata: Option<Vec<u8>>,
+}
+
+impl<S> ReaderBuilderContext<S> {
+    /// Reads the whole file with the format's default options.
+    pub fn new(input_file: InputFile) -> Self {
+        Self {
+            input_file,
+            split: None,
+            projected_schema: None,
+            engine_projection: None,
+            case_sensitive: true,
+            filter: None,
+            properties: HashMap::new(),
+            batch_size: None,
+            id_to_constant: HashMap::new(),
+            name_mapping: None,
+            key_metadata: None,
+        }
+    }
+}
+
+/// Opens a typed reader for one input file.
+pub trait FormatReadBuilder: Send + Sync + 'static {
     /// In-memory record or batch type.
     type Data: Send + 'static;
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
+    /// Stream returned by this builder.
+    type Reader: Reader<Data = Self::Data>;
 
-    /// Restricts the read to the byte range `[start, start + length)`.
-    fn split(&mut self, start: u64, length: u64);
-
-    /// Sets the projected Iceberg schema.
-    fn project(&mut self, schema: SchemaRef);
-
-    /// Sets the engine's projected schema representation.
-    fn engine_projection(&mut self, schema: Self::Schema);
-
-    /// Sets whether column matching and pushed-down filters are case-sensitive.
-    fn case_sensitive(&mut self, _case_sensitive: bool) {}
-
-    /// Pushes down a bound filter predicate on a best-effort basis.
-    ///
-    /// Readers may return unfiltered or partially filtered batches; callers that
-    /// require exact filtering must apply residual predicates themselves.
-    fn filter(&mut self, _predicate: BoundPredicate) {}
-
-    /// Sets a format-specific reader property. Unknown keys are ignored.
-    fn set(&mut self, _key: String, _value: String) {}
-
-    /// Sets the target number of records per output batch.
-    fn batch_size(&mut self, _batch_size: usize) {}
-
-    /// Supplies metadata-derived constant values keyed by Iceberg field ID.
-    fn id_to_constant(&mut self, constants: HashMap<i32, Literal>);
-
-    /// Sets the external-to-Iceberg field ID mapping for files lacking embedded field IDs.
-    fn name_mapping(&mut self, name_mapping: Arc<NameMapping>);
-
-    /// Sets encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decryption.
-    fn key_metadata(&mut self, key_metadata: Vec<u8>);
-
-    /// Opens the file and returns the output stream.
-    async fn build(self: Box<Self>) -> Result<BoxBatchStream<Self::Data>>;
+    /// Opens the input file using the supplied options.
+    fn build(
+        &self,
+        context: ReaderBuilderContext<Self::Schema>,
+    ) -> impl Future<Output = Result<Self::Reader>> + Send;
 }
 
 /// Fluent builder for reading an [`InputFile`](crate::io::InputFile) into `D`.
 pub struct ReadBuilder<D, S = ()> {
-    inner: Box<dyn FormatReadBuilder<Data = D, Schema = S>>,
+    builder: Arc<dyn DynFormatReadBuilder<Data = D, Schema = S>>,
+    context: ReaderBuilderContext<S>,
 }
 
 impl<D, S> fmt::Debug for ReadBuilder<D, S> {
@@ -89,44 +124,49 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    /// Wraps a format-specific [`FormatReadBuilder`] implementation.
-    pub fn new(inner: Box<dyn FormatReadBuilder<Data = D, Schema = S>>) -> Self {
-        Self { inner }
+    pub(crate) fn new(
+        builder: Arc<dyn DynFormatReadBuilder<Data = D, Schema = S>>,
+        input_file: InputFile,
+    ) -> Self {
+        Self {
+            builder,
+            context: ReaderBuilderContext::new(input_file),
+        }
     }
 
     /// Restricts the read to the byte range `[start, start + length)`.
     pub fn split(mut self, start: u64, length: u64) -> Self {
-        self.inner.split(start, length);
+        self.context.split = Some((start, length));
         self
     }
 
     /// Sets the projected Iceberg schema.
     pub fn project(mut self, schema: SchemaRef) -> Self {
-        self.inner.project(schema);
+        self.context.projected_schema = Some(schema);
         self
     }
 
     /// Sets the engine's projected schema representation.
     pub fn engine_projection(mut self, schema: S) -> Self {
-        self.inner.engine_projection(schema);
+        self.context.engine_projection = Some(schema);
         self
     }
 
     /// Sets whether column matching and pushed-down filters are case-sensitive.
     pub fn case_sensitive(mut self, case_sensitive: bool) -> Self {
-        self.inner.case_sensitive(case_sensitive);
+        self.context.case_sensitive = case_sensitive;
         self
     }
 
     /// Pushes down a bound filter predicate on a best-effort basis.
     pub fn filter(mut self, predicate: BoundPredicate) -> Self {
-        self.inner.filter(predicate);
+        self.context.filter = Some(predicate);
         self
     }
 
     /// Sets a format-specific reader configuration property; unknown keys are ignored.
     pub fn set(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.inner.set(key.into(), value.into());
+        self.context.properties.insert(key.into(), value.into());
         self
     }
 
@@ -138,37 +178,37 @@ where
         V: Into<String>,
     {
         for (key, value) in properties {
-            self.inner.set(key.into(), value.into());
+            self.context.properties.insert(key.into(), value.into());
         }
         self
     }
 
     /// Sets the target number of records per output batch.
     pub fn batch_size(mut self, batch_size: usize) -> Self {
-        self.inner.batch_size(batch_size);
+        self.context.batch_size = Some(batch_size);
         self
     }
 
     /// Supplies metadata-derived constant values keyed by Iceberg field ID.
     pub fn id_to_constant(mut self, constants: HashMap<i32, Literal>) -> Self {
-        self.inner.id_to_constant(constants);
+        self.context.id_to_constant.extend(constants);
         self
     }
 
     /// Sets the external-to-Iceberg field ID mapping for files without embedded field IDs.
     pub fn with_name_mapping(mut self, name_mapping: Arc<NameMapping>) -> Self {
-        self.inner.name_mapping(name_mapping);
+        self.context.name_mapping = Some(name_mapping);
         self
     }
 
     /// Sets encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decrypting an encrypted file.
     pub fn with_key_metadata(mut self, key_metadata: impl Into<Vec<u8>>) -> Self {
-        self.inner.key_metadata(key_metadata.into());
+        self.context.key_metadata = Some(key_metadata.into());
         self
     }
 
     /// Opens the file and returns the output stream.
     pub async fn build(self) -> Result<BoxBatchStream<D>> {
-        self.inner.build().await
+        self.builder.build(self.context).await
     }
 }

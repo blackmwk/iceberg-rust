@@ -15,19 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
-use arrow_schema::SchemaRef as ArrowSchemaRef;
 use futures::TryStreamExt;
 
 use super::*;
-use crate::encryption::{SecureKey, StandardKeyMetadata};
-use crate::io::{FileIO, InputFile, OutputFile};
-use crate::spec::{
-    DataContentType, DataFileFormat, Literal, NameMapping, PartitionSpec, Schema, SchemaRef, Struct,
-};
+use crate::io::{FileIO, OutputFile};
+use crate::spec::{DataContentType, DataFileFormat, PartitionSpec, Schema, Struct};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CustomRow(i64);
@@ -38,44 +32,35 @@ struct CustomEngineSchema;
 #[derive(Debug)]
 struct CustomFormatModel;
 
-struct CustomReadBuilder {
-    input_file: InputFile,
-}
+struct CustomReadBuilder;
 
-#[async_trait::async_trait]
 impl FormatReadBuilder for CustomReadBuilder {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
+    type Reader = futures::stream::Iter<std::vec::IntoIter<crate::Result<CustomRow>>>;
 
-    fn split(&mut self, _start: u64, _length: u64) {}
-    fn project(&mut self, _schema: SchemaRef) {}
-    fn engine_projection(&mut self, _schema: CustomEngineSchema) {}
-    fn id_to_constant(&mut self, _constants: HashMap<i32, Literal>) {}
-    fn name_mapping(&mut self, _name_mapping: Arc<NameMapping>) {}
-    fn key_metadata(&mut self, _key_metadata: Vec<u8>) {}
-
-    async fn build(self: Box<Self>) -> crate::Result<BoxBatchStream<CustomRow>> {
-        let bytes = self.input_file.read().await?;
+    async fn build(
+        &self,
+        context: ReaderBuilderContext<Self::Schema>,
+    ) -> crate::Result<Self::Reader> {
+        let bytes = context.input_file.read().await?;
         let text = std::str::from_utf8(&bytes).unwrap();
-        let rows: Vec<crate::Result<CustomRow>> = text
+        let rows: Vec<_> = text
             .lines()
             .filter(|l| !l.is_empty())
             .map(|l| Ok(CustomRow(l.parse::<i64>().unwrap())))
             .collect();
-        Ok(Box::pin(futures::stream::iter(rows)))
+        Ok(futures::stream::iter(rows))
     }
 }
 
-struct CustomWriteBuilder {
-    output_file: OutputFile,
-}
+struct CustomWriteBuilder;
 
 struct CustomAppender {
     output_file: OutputFile,
     rows: Vec<i64>,
 }
 
-#[async_trait::async_trait]
 impl FileAppender for CustomAppender {
     type Data = CustomRow;
 
@@ -92,7 +77,7 @@ impl FileAppender for CustomAppender {
         self.rows.len() * 8
     }
 
-    async fn close(self: Box<Self>) -> crate::Result<crate::spec::DataFileBuilder> {
+    async fn close(self) -> crate::Result<crate::spec::DataFileBuilder> {
         let payload = self
             .rows
             .iter()
@@ -113,44 +98,37 @@ impl FileAppender for CustomAppender {
     }
 }
 
-#[async_trait::async_trait]
 impl FormatWriteBuilder for CustomWriteBuilder {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
+    type Writer = CustomAppender;
 
-    fn schema(&mut self, _schema: SchemaRef) {}
-    fn engine_schema(&mut self, _schema: CustomEngineSchema) {}
-    fn content(&mut self, _content: DataContentType) {}
-    fn overwrite(&mut self) {}
-    fn key_metadata(&mut self, _key_metadata: StandardKeyMetadata) {}
-    fn file_encryption_key(&mut self, _encryption_key: SecureKey) {}
-    fn aad_prefix(&mut self, _aad_prefix: Box<[u8]>) {}
-
-    async fn build(self: Box<Self>) -> crate::Result<Box<dyn FileAppender<Data = CustomRow>>> {
-        Ok(Box::new(CustomAppender {
-            output_file: self.output_file,
+    async fn build(
+        &self,
+        context: WriterBuilderContext<Self::Schema>,
+    ) -> crate::Result<Self::Writer> {
+        Ok(CustomAppender {
+            output_file: context.output_file,
             rows: Vec::new(),
-        }))
+        })
     }
 }
 
 impl FormatModel for CustomFormatModel {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
+    type ReaderBuilder = CustomReadBuilder;
+    type WriterBuilder = CustomWriteBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Orc
     }
 
-    fn read_builder(&self, input_file: InputFile) -> ReadBuilder<CustomRow, CustomEngineSchema> {
-        ReadBuilder::new(Box::new(CustomReadBuilder { input_file }))
+    fn read_builder(&self) -> Self::ReaderBuilder {
+        CustomReadBuilder
     }
-
-    fn write_builder(
-        &self,
-        output_file: OutputFile,
-    ) -> ModelWriteBuilder<CustomRow, CustomEngineSchema> {
-        ModelWriteBuilder::new(Box::new(CustomWriteBuilder { output_file }))
+    fn write_builder(&self) -> Self::WriterBuilder {
+        CustomWriteBuilder
     }
 }
 
@@ -159,11 +137,18 @@ async fn registry_registers_custom_non_arrow_model_and_isolates_instances() {
     let isolated = FormatModelRegistry::new();
     assert!(
         isolated
-            .model::<RecordBatch, ArrowSchemaRef>(DataFileFormat::Parquet)
+            .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
             .is_err()
     );
 
     isolated.register(Arc::new(CustomFormatModel)).unwrap();
+    assert_eq!(
+        isolated
+            .model::<CustomRow, ()>(DataFileFormat::Orc)
+            .unwrap_err()
+            .kind(),
+        crate::ErrorKind::DataInvalid,
+    );
     assert!(
         FormatModelRegistry::default_registry()
             .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
@@ -211,4 +196,45 @@ async fn registry_registers_custom_non_arrow_model_and_isolates_instances() {
         .await
         .unwrap();
     assert_eq!(rows, vec![CustomRow(10), CustomRow(25)]);
+}
+
+#[tokio::test]
+async fn typed_and_shared_builders_open_independent_files() -> crate::Result<()> {
+    let io = FileIO::new_with_memory();
+    let model = CustomFormatModel;
+    let reader = model.read_builder();
+    let writer = model.write_builder();
+    let registry = FormatModelRegistry::new();
+    registry.register(Arc::new(model))?;
+    let shared = registry.model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)?;
+    let shared_reader: Arc<
+        dyn dynamic::DynFormatReadBuilder<Data = CustomRow, Schema = CustomEngineSchema>,
+    > = shared.read_builder();
+    let shared_writer: Arc<
+        dyn dynamic::DynFormatWriteBuilder<Data = CustomRow, Schema = CustomEngineSchema>,
+    > = shared.write_builder();
+
+    for id in [10, 25] {
+        let path = format!("memory:///typed-{id}");
+        let context = WriterBuilderContext::new(io.new_output(&path)?);
+        let mut appender: CustomAppender = writer.build(context).await?;
+        appender.write(&CustomRow(id)).await?;
+        appender.close().await?;
+        let stream = shared_reader
+            .build(ReaderBuilderContext::new(io.new_input(&path)?))
+            .await?;
+        assert_eq!(stream.try_collect::<Vec<_>>().await?, [CustomRow(id)]);
+
+        let path = format!("memory:///shared-{id}");
+        let mut appender = shared_writer
+            .build(WriterBuilderContext::new(io.new_output(&path)?))
+            .await?;
+        appender.write(&CustomRow(id)).await?;
+        appender.close().await?;
+        let stream: <CustomReadBuilder as FormatReadBuilder>::Reader = reader
+            .build(ReaderBuilderContext::new(io.new_input(&path)?))
+            .await?;
+        assert_eq!(stream.try_collect::<Vec<_>>().await?, [CustomRow(id)]);
+    }
+    Ok(())
 }

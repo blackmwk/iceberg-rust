@@ -24,6 +24,8 @@ use super::CurrentFileStatus;
 use crate::Result;
 use crate::spec::DataFileBuilder;
 
+mod format_writer;
+pub use format_writer::{FormatFileWriter, FormatFileWriterBuilder};
 mod parquet_writer;
 pub use parquet_writer::{ParquetWriter, ParquetWriterBuilder};
 
