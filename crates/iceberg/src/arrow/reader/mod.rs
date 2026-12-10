@@ -18,6 +18,7 @@
 //! Parquet file data reader
 
 use crate::arrow::caching_delete_file_loader::CachingDeleteFileLoader;
+use crate::formats::FormatModelRegistry;
 use crate::io::FileIO;
 use crate::runtime::Runtime;
 use crate::util::available_parallelism;
@@ -44,10 +45,10 @@ mod row_filter;
 mod row_lineage;
 pub use file_reader::ArrowFileReader;
 pub use options::{ArrowReaderOptions, ParquetReadOptions};
+pub(crate) use predicate_visitor::residual_for_missing_fields_with_constants;
 use predicate_visitor::{CollectFieldIdVisitor, PredicateConverter};
-use projection::{
-    add_fallback_field_ids_to_arrow_schema, apply_name_mapping_to_arrow_schema,
-    coerce_list_layouts, find_leaf_by_field_id,
+pub(crate) use projection::{
+    add_fallback_field_ids_to_arrow_schema, apply_name_mapping_to_arrow_schema, coerce_list_layouts,
 };
 
 /// Builder to create ArrowReader
@@ -55,6 +56,7 @@ pub struct ArrowReaderBuilder {
     options: ArrowReaderOptions,
     file_io: FileIO,
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
 }
 
 impl ArrowReaderBuilder {
@@ -64,7 +66,15 @@ impl ArrowReaderBuilder {
             options: ArrowReaderOptions::default(),
             file_io,
             runtime,
+            format_model_registry: FormatModelRegistry::default_registry().clone(),
         }
+    }
+
+    /// Uses registered Arrow models for data and delete files, with the built-in
+    /// Parquet scanner as the fallback when the registry has no Parquet model for Arrow batches.
+    pub fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = registry;
+        self
     }
 
     /// Replaces all reader settings while preserving local I/O and runtime resources.
@@ -91,17 +101,19 @@ impl ArrowReaderBuilder {
         ArrowReader {
             options,
             file_io: self.file_io.clone(),
-            delete_file_loader: CachingDeleteFileLoader::new(
+            delete_file_loader: CachingDeleteFileLoader::new_with_registry(
                 self.file_io.clone(),
                 concurrency_limit_data_files,
                 self.runtime.clone(),
+                self.format_model_registry.clone(),
             ),
             runtime: self.runtime.clone(),
+            format_model_registry: self.format_model_registry,
         }
     }
 }
 
-/// Reads data from Parquet files
+/// Reads data from Parquet and registered format files
 #[derive(Clone)]
 pub struct ArrowReader {
     options: ArrowReaderOptions,
@@ -109,6 +121,7 @@ pub struct ArrowReader {
     delete_file_loader: CachingDeleteFileLoader,
 
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
 }
 
 #[cfg(test)]

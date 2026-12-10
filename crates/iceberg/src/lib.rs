@@ -80,7 +80,7 @@ pub use catalog::*;
 
 pub mod table;
 
-mod avro;
+pub mod avro;
 pub mod cache;
 pub mod compression;
 pub mod cow_rewrite;
@@ -100,6 +100,7 @@ pub use runtime::{JoinHandle, Runtime, RuntimeHandle};
 pub mod arrow;
 pub(crate) mod delete_file_index;
 pub mod encryption;
+pub mod formats;
 #[cfg(test)]
 mod test_utils;
 pub mod writer;

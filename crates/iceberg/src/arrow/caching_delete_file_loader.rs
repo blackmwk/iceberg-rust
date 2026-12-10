@@ -34,6 +34,7 @@ use crate::encryption::{EncryptedInputFile, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::expr::Predicate::AlwaysTrue;
 use crate::expr::{Predicate, Reference};
+use crate::formats::FormatModelRegistry;
 use crate::io::FileIO;
 use crate::runtime::Runtime;
 use crate::scan::{ArrowRecordBatchStream, FileScanTaskDeleteFile};
@@ -96,14 +97,33 @@ enum ParsedDeleteFileContext {
 
 #[allow(unused_variables)]
 impl CachingDeleteFileLoader {
+    #[cfg(test)]
     pub(crate) fn new(
         file_io: FileIO,
         concurrency_limit_data_files: usize,
         runtime: Runtime,
     ) -> Self {
+        Self::new_with_registry(
+            file_io,
+            concurrency_limit_data_files,
+            runtime,
+            FormatModelRegistry::default_registry().clone(),
+        )
+    }
+
+    pub(crate) fn new_with_registry(
+        file_io: FileIO,
+        concurrency_limit_data_files: usize,
+        runtime: Runtime,
+        format_model_registry: FormatModelRegistry,
+    ) -> Self {
         let scan_metrics = ScanMetrics::new();
         CachingDeleteFileLoader {
-            basic_delete_file_loader: BasicDeleteFileLoader::new(file_io, scan_metrics),
+            basic_delete_file_loader: BasicDeleteFileLoader::new_with_registry(
+                file_io,
+                scan_metrics,
+                format_model_registry,
+            ),
             concurrency_limit_data_files,
             delete_filter: DeleteFilter::new(runtime.clone()),
             runtime,
@@ -111,9 +131,12 @@ impl CachingDeleteFileLoader {
     }
 
     pub(crate) fn with_scan_metrics(mut self, scan_metrics: ScanMetrics) -> Self {
-        self.basic_delete_file_loader = BasicDeleteFileLoader::new(
+        self.basic_delete_file_loader = BasicDeleteFileLoader::new_with_registry(
             self.basic_delete_file_loader.file_io().clone(),
             scan_metrics,
+            self.basic_delete_file_loader
+                .format_model_registry()
+                .clone(),
         );
         self
     }
@@ -287,20 +310,14 @@ impl CachingDeleteFileLoader {
                             wait.wait().await?;
                         }
                         PosDelLoadAction::Load(guard) => {
-                            let stream = match basic_delete_file_loader
-                                .parquet_to_batch_stream(
-                                    task.file_path(),
-                                    task.file_size_in_bytes(),
-                                    task.key_metadata(),
-                                )
-                                .await
-                            {
-                                Ok(stream) => stream,
-                                Err(err) => {
-                                    guard.fail(&err);
-                                    return Err(err);
-                                }
-                            };
+                            let stream =
+                                match basic_delete_file_loader.read_raw_delete_stream(task).await {
+                                    Ok(stream) => stream,
+                                    Err(err) => {
+                                        guard.fail(&err);
+                                        return Err(err);
+                                    }
+                                };
                             return Ok(DeleteFileContext::PosDels { guard, stream });
                         }
                     }
@@ -324,11 +341,7 @@ impl CachingDeleteFileLoader {
                 // columns holding the equality_ids, not all table columns.
                 let evolved_stream = evolve_equality_delete_stream(
                     basic_delete_file_loader
-                        .parquet_to_batch_stream(
-                            task.file_path(),
-                            task.file_size_in_bytes(),
-                            task.key_metadata(),
-                        )
+                        .read_raw_delete_stream(task)
                         .await?,
                     &schema,
                     &equality_ids_vec,

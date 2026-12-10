@@ -1,0 +1,37 @@
+pub mod iceberg_format_parquet
+pub struct iceberg_format_parquet::ParquetFileAppender
+impl iceberg::formats::write::FileAppender for iceberg_format_parquet::ParquetFileAppender
+pub type iceberg_format_parquet::ParquetFileAppender::Data = arrow_array::record_batch::RecordBatch
+pub async fn iceberg_format_parquet::ParquetFileAppender::close(self) -> iceberg::error::Result<iceberg::spec::manifest::data_file::DataFileBuilder>
+pub fn iceberg_format_parquet::ParquetFileAppender::current_row_num(&self) -> usize
+pub fn iceberg_format_parquet::ParquetFileAppender::current_written_size(&self) -> usize
+pub async fn iceberg_format_parquet::ParquetFileAppender::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::error::Result<()>
+pub struct iceberg_format_parquet::ParquetFormatModel
+impl iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::new() -> Self
+impl core::clone::Clone for iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::clone(&self) -> iceberg_format_parquet::ParquetFormatModel
+impl core::default::Default for iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::default() -> iceberg_format_parquet::ParquetFormatModel
+impl core::fmt::Debug for iceberg_format_parquet::ParquetFormatModel
+pub fn iceberg_format_parquet::ParquetFormatModel::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::formats::model::FormatModel for iceberg_format_parquet::ParquetFormatModel
+pub type iceberg_format_parquet::ParquetFormatModel::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg_format_parquet::ParquetFormatModel::ReaderBuilder = iceberg_format_parquet::ParquetReadBuilder
+pub type iceberg_format_parquet::ParquetFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub type iceberg_format_parquet::ParquetFormatModel::WriterBuilder = iceberg_format_parquet::ParquetWriteBuilder
+pub fn iceberg_format_parquet::ParquetFormatModel::format(&self) -> iceberg::spec::manifest::data_file::DataFileFormat
+pub fn iceberg_format_parquet::ParquetFormatModel::read_builder(&self) -> Self::ReaderBuilder
+pub fn iceberg_format_parquet::ParquetFormatModel::write_builder(&self) -> Self::WriterBuilder
+pub struct iceberg_format_parquet::ParquetReadBuilder
+impl iceberg::formats::read::FormatReadBuilder for iceberg_format_parquet::ParquetReadBuilder
+pub type iceberg_format_parquet::ParquetReadBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg_format_parquet::ParquetReadBuilder::Reader = core::pin::Pin<alloc::boxed::Box<(dyn futures_core::stream::Stream<Item = core::result::Result<arrow_array::record_batch::RecordBatch, iceberg::error::Error>> + core::marker::Send)>>
+pub type iceberg_format_parquet::ParquetReadBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg_format_parquet::ParquetReadBuilder::build(&self, context: iceberg::formats::read::ReaderBuilderContext<Self::Schema>) -> iceberg::error::Result<Self::Reader>
+pub struct iceberg_format_parquet::ParquetWriteBuilder
+impl iceberg::formats::write::FormatWriteBuilder for iceberg_format_parquet::ParquetWriteBuilder
+pub type iceberg_format_parquet::ParquetWriteBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg_format_parquet::ParquetWriteBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub type iceberg_format_parquet::ParquetWriteBuilder::Writer = iceberg_format_parquet::ParquetFileAppender
+pub async fn iceberg_format_parquet::ParquetWriteBuilder::build(&self, context: iceberg::formats::write::WriterBuilderContext<Self::Schema>) -> iceberg::error::Result<Self::Writer>

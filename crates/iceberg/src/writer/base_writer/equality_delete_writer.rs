@@ -77,7 +77,7 @@ pub struct EqualityDeleteWriterConfig {
 /// intentionally stricter than the current Java reference implementation, which
 /// only guards against null/empty lists; catching duplicates and missing ids
 /// here produces clearer errors and avoids generating meaningless delete files.
-fn validate_equality_ids(equality_ids: &[i32], original_schema: &Schema) -> Result<()> {
+pub(crate) fn validate_equality_ids(equality_ids: &[i32], original_schema: &Schema) -> Result<()> {
     if equality_ids.is_empty() {
         return Err(invalid_data!(
             "Equality delete field ids must not be empty."

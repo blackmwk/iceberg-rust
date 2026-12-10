@@ -23,6 +23,7 @@ use crate::arrow::ArrowReaderBuilder;
 use crate::encryption::EncryptionManager;
 use crate::encryption::kms::KeyManagementClient;
 use crate::error::invalid_data;
+use crate::formats::FormatModelRegistry;
 use crate::inspect::MetadataTable;
 use crate::io::FileIO;
 use crate::io::object_cache::ObjectCache;
@@ -44,6 +45,7 @@ pub struct TableBuilder {
     disable_cache: bool,
     cache_size_bytes: Option<u64>,
     runtime: Option<Runtime>,
+    format_model_registry: Option<FormatModelRegistry>,
 }
 
 impl TableBuilder {
@@ -58,6 +60,7 @@ impl TableBuilder {
             disable_cache: false,
             cache_size_bytes: None,
             runtime: None,
+            format_model_registry: None,
         }
     }
 
@@ -121,6 +124,12 @@ impl TableBuilder {
         self
     }
 
+    /// Sets the [`FormatModelRegistry`] used when scanning and reading files for this table.
+    pub fn format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = Some(registry);
+        self
+    }
+
     /// build the Table
     pub fn build(self) -> Result<Table> {
         let Self {
@@ -133,6 +142,7 @@ impl TableBuilder {
             disable_cache,
             cache_size_bytes,
             runtime,
+            format_model_registry,
         } = self;
 
         let Some(file_io) = file_io else {
@@ -192,6 +202,8 @@ impl TableBuilder {
             object_cache,
             runtime,
             encryption_manager,
+            format_model_registry: format_model_registry
+                .unwrap_or_else(|| FormatModelRegistry::default_registry().clone()),
         })
     }
 }
@@ -207,6 +219,7 @@ pub struct Table {
     object_cache: Arc<ObjectCache>,
     runtime: Runtime,
     encryption_manager: Option<Arc<EncryptionManager>>,
+    format_model_registry: FormatModelRegistry,
 }
 
 impl Table {
@@ -341,9 +354,15 @@ impl Table {
         ManifestReader::new(self.file_io.clone(), self.runtime.clone())
     }
 
+    /// Returns the [`FormatModelRegistry`] configured on this table.
+    pub fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
     /// Create a reader for the table.
     pub fn reader_builder(&self) -> ArrowReaderBuilder {
         ArrowReaderBuilder::new(self.file_io.clone(), self.runtime().clone())
+            .with_format_model_registry(self.format_model_registry.clone())
     }
 }
 

@@ -17,6 +17,11 @@
 
 //! Conversion between Iceberg and Arrow schema
 
+mod format;
+pub use format::{
+    FIELD_ID_META_KEY, assign_field_ids, cast_batch_to_engine_projection,
+    coerce_batch_to_arrow_schema,
+};
 mod schema;
 pub use schema::*;
 
@@ -27,15 +32,16 @@ pub(crate) mod caching_delete_file_loader;
 pub mod delete_file_loader;
 pub(crate) mod delete_filter;
 
-mod int96;
+pub(crate) mod int96;
 mod manifest;
 pub use manifest::{
     ManifestEntryBatchReader, ManifestListBatchReader, read_manifest_entries, read_manifest_list,
 };
-mod reader;
+pub(crate) mod reader;
 /// RecordBatch projection utilities
 pub mod record_batch_projector;
 pub(crate) mod record_batch_transformer;
+pub use record_batch_transformer::RecordBatchTransformer;
 pub(crate) use record_batch_transformer::build_partition_constant;
 mod scan_metrics;
 mod value;
