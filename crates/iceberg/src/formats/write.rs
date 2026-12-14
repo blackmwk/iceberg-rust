@@ -17,12 +17,12 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 
 use futures::Future;
 use futures::future::BoxFuture;
 use typed_builder::TypedBuilder;
 
+use super::model::DynFormatModelRef;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::io::OutputFile;
@@ -252,38 +252,9 @@ pub trait FormatWriteBuilder: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Writer>> + Send;
 }
 
-/// A [`FormatWriteBuilder`] with its concrete appender type erased.
-pub trait DynFormatWriteBuilder: Send + Sync + 'static {
-    /// In-memory record or batch type.
-    type Data: Send + 'static;
-    /// Engine schema for the in-memory data.
-    type Schema: Send + Sync + 'static;
-
-    /// Opens an appender for this output file.
-    fn build(
-        &self,
-        context: WriterBuilderContext<Self::Schema>,
-    ) -> BoxFuture<'_, Result<Box<dyn DynFileAppender<Data = Self::Data>>>>;
-}
-
-impl<B: FormatWriteBuilder> DynFormatWriteBuilder for B {
-    type Data = B::Data;
-    type Schema = B::Schema;
-
-    fn build(
-        &self,
-        context: WriterBuilderContext<B::Schema>,
-    ) -> BoxFuture<'_, Result<Box<dyn DynFileAppender<Data = B::Data>>>> {
-        Box::pin(async move {
-            let writer = FormatWriteBuilder::build(self, context).await?;
-            Ok(Box::new(writer) as Box<dyn DynFileAppender<Data = B::Data>>)
-        })
-    }
-}
-
 /// Fluent builder for creating a format-specific [`FileAppender`].
 pub struct ModelWriteBuilder<D, S = ()> {
-    builder: Arc<dyn DynFormatWriteBuilder<Data = D, Schema = S>>,
+    model: DynFormatModelRef<D, S>,
     context: WriterBuilderContext<S>,
 }
 
@@ -298,12 +269,9 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    pub(crate) fn new(
-        builder: Arc<dyn DynFormatWriteBuilder<Data = D, Schema = S>>,
-        output_file: OutputFile,
-    ) -> Self {
+    pub(crate) fn new(model: DynFormatModelRef<D, S>, output_file: OutputFile) -> Self {
         Self {
-            builder,
+            model,
             context: WriterBuilderContext::new(output_file),
         }
     }
@@ -390,7 +358,7 @@ where
 
     /// Validates configuration and opens a [`FileAppender`].
     pub async fn build(self) -> Result<Box<dyn DynFileAppender<Data = D>>> {
-        self.builder.build(self.context).await
+        self.model.open_writer(self.context).await
     }
 }
 

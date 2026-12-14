@@ -17,7 +17,9 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use arrow_array::cast::AsArray;
 use arrow_array::{
@@ -25,32 +27,85 @@ use arrow_array::{
 };
 use arrow_cast::{CastOptions, cast_with_options};
 use arrow_schema::{DataType, Field, Fields, SchemaRef as ArrowSchemaRef};
+use futures::{Stream, StreamExt};
 pub use parquet::arrow::PARQUET_FIELD_ID_META_KEY as FIELD_ID_META_KEY;
 
 use crate::Result;
 use crate::arrow::record_batch_transformer::{RecordBatchTransformerBuilder, StructConstant};
 use crate::arrow::{RecordBatchTransformer, schema_to_arrow_schema};
 use crate::error::invalid_data;
-use crate::formats::FormatModelRegistry;
-use crate::formats::dynamic::DynFormatReadBuilder;
+use crate::formats::dynamic::DynFormatModelRef;
+use crate::formats::{BoxBatchStream, FileReader, FormatModelRegistry};
 use crate::metadata_columns::{
     RESERVED_FIELD_ID_PARTITION, RESERVED_FIELD_ID_POS, get_metadata_field,
 };
 use crate::spec::{DataFileFormat, Datum, Literal, NameMapping, Schema, SchemaRef, Type};
 
-pub(crate) type ArrowFormatReadBuilder =
-    Arc<dyn DynFormatReadBuilder<Data = RecordBatch, Schema = ArrowSchemaRef>>;
+pub(crate) type ArrowFormatModelRef = DynFormatModelRef<RecordBatch, ArrowSchemaRef>;
 
-pub(crate) fn scan_read_builder(
+pub(crate) fn scan_format_model(
     registry: &FormatModelRegistry,
     format: DataFileFormat,
-) -> Result<Option<ArrowFormatReadBuilder>> {
+) -> Result<Option<ArrowFormatModelRef>> {
     if format == DataFileFormat::Parquet {
-        Ok(registry
-            .get_model(format)?
-            .map(|model| model.read_builder()))
+        registry.get_model(format)
     } else {
-        Ok(Some(registry.model(format)?.read_builder()))
+        registry.model(format).map(Some)
+    }
+}
+
+/// A file reader that projects decoded Arrow batches to the requested output schema.
+pub struct ArrowBatchReader {
+    schema: ArrowSchemaRef,
+    stream: BoxBatchStream<RecordBatch>,
+}
+
+impl ArrowBatchReader {
+    /// Applies the Iceberg projection followed by any engine-specific type conversions.
+    ///
+    /// `source_schema` must match the decoded batches in `stream`, including virtual columns.
+    pub fn try_new(
+        source_schema: ArrowSchemaRef,
+        stream: impl Stream<Item = Result<RecordBatch>> + Send + 'static,
+        mut transformer: Option<RecordBatchTransformer>,
+        engine_projection: Option<ArrowSchemaRef>,
+    ) -> Result<Self> {
+        let schema = match &mut transformer {
+            Some(transformer) => transformer.prepare(&source_schema)?,
+            None => source_schema,
+        };
+        let schema = engine_projection.clone().unwrap_or(schema);
+        let stream = stream.map(move |batch| {
+            let batch = match &mut transformer {
+                Some(transformer) => transformer.process_record_batch(batch?)?,
+                None => batch?,
+            };
+            match &engine_projection {
+                Some(projection) => cast_batch_to_engine_projection(batch, projection),
+                None => Ok(batch),
+            }
+        });
+        Ok(Self {
+            schema,
+            stream: stream.boxed(),
+        })
+    }
+}
+
+impl Stream for ArrowBatchReader {
+    type Item = Result<RecordBatch>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.stream.as_mut().poll_next(cx)
+    }
+}
+
+impl FileReader for ArrowBatchReader {
+    type Data = RecordBatch;
+    type Schema = ArrowSchemaRef;
+
+    fn schema(&self) -> &Self::Schema {
+        &self.schema
     }
 }
 

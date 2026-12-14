@@ -20,14 +20,12 @@
 //! Register [`ParquetFormatModel`] with a table's format registry.
 //!
 //! ```
-//! use std::sync::Arc;
-//!
 //! use iceberg::formats::FormatModelRegistry;
 //! use iceberg::table::Table;
 //! use iceberg_format_parquet::ParquetFormatModel;
 //!
 //! let registry = FormatModelRegistry::new();
-//! registry.register(Arc::new(ParquetFormatModel))?;
+//! registry.register(ParquetFormatModel)?;
 //! let table_builder = Table::builder().format_model_registry(registry);
 //! # Ok::<(), iceberg::Error>(())
 //! ```
@@ -36,15 +34,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use arrow_schema::SchemaRef as ArrowSchemaRef;
+use arrow_schema::{Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use futures::StreamExt;
 use iceberg::arrow::{
-    ArrowReader, ArrowReaderOptions, ParquetReadOptions, RecordBatchTransformer,
-    cast_batch_to_engine_projection, coerce_batch_to_arrow_schema, schema_to_arrow_schema,
+    ArrowBatchReader, ArrowReader, ArrowReaderOptions, ParquetReadOptions, RecordBatchTransformer,
+    coerce_batch_to_arrow_schema, schema_to_arrow_schema,
 };
 use iceberg::formats::{
-    BoxBatchStream, FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder,
-    ReaderBuilderContext, WriterBuilderContext, ensure_output_writable,
+    FileAppender, FileReaderBuilder, FormatModel, FormatWriteBuilder, ReaderBuilderContext,
+    WriterBuilderContext, ensure_output_writable,
 };
 use iceberg::metadata_columns::{
     RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_POS,
@@ -93,18 +91,27 @@ impl FormatModel for ParquetFormatModel {
 /// Opens Parquet files as Arrow record batch streams.
 pub struct ParquetReadBuilder;
 
-impl FormatReadBuilder for ParquetReadBuilder {
+impl FileReaderBuilder for ParquetReadBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type Reader = BoxBatchStream<RecordBatch>;
+    type Reader = ArrowBatchReader;
 
-    async fn build(&self, mut context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
-        let filter = context.take_filter();
-        let projected_schema = context.projected_schema();
-        let properties = context.properties();
-        let id_to_constant = context.id_to_constant();
-        let file_meta = context.input_file().metadata().await?;
-        let file_read = context.input_file().reader().await?;
+    async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
+        let ReaderBuilderContext {
+            input_file,
+            projected_schema,
+            properties,
+            id_to_constant,
+            filter,
+            key_metadata,
+            batch_size,
+            split,
+            name_mapping,
+            engine_projection,
+            ..
+        } = context;
+        let file_meta = input_file.metadata().await?;
+        let file_read = input_file.reader().await?;
 
         let row_group_filtering_enabled = properties
             .get("iceberg.parquet.row-group-filtering-enabled")
@@ -114,7 +121,7 @@ impl FormatReadBuilder for ParquetReadBuilder {
             .get("iceberg.parquet.row-selection-enabled")
             .and_then(|v| v.parse::<bool>().ok())
             .unwrap_or(false);
-        let batch_size = context.batch_size().or_else(|| {
+        let batch_size = batch_size.or_else(|| {
             properties
                 .get("read.parquet.vectorization.batch-size")
                 .and_then(|v| v.parse::<usize>().ok())
@@ -127,28 +134,28 @@ impl FormatReadBuilder for ParquetReadBuilder {
             file_read,
             file_meta.size,
             parquet_read_options,
-            context.key_metadata(),
+            key_metadata.as_ref().map(|metadata| metadata.as_bytes()),
         )
         .await?;
 
         let data_field_ids: Vec<_> = projected_schema
-            .into_iter()
+            .iter()
             .flat_map(|schema| schema.as_struct().fields())
             .map(|field| field.id)
             .filter(|id| !is_metadata_field(*id))
             .collect();
-        let install_row_number = projected_schema.is_some_and(|schema| {
+        let install_row_number = projected_schema.as_ref().is_some_and(|schema| {
             schema.field_by_id(RESERVED_FIELD_ID_POS).is_some() || data_field_ids.is_empty()
         });
         let (metadata, positional) = ArrowReader::prepare_parquet_metadata(
             metadata,
-            projected_schema.map(Arc::as_ref),
-            context.name_mapping().map(Arc::as_ref),
+            projected_schema.as_deref(),
+            name_mapping.as_deref(),
             install_row_number,
         )?;
         let mut builder = ParquetRecordBatchStreamBuilder::new_with_metadata(file_reader, metadata);
 
-        if let Some(schema) = projected_schema {
+        if let Some(schema) = &projected_schema {
             let mut mask = if data_field_ids.is_empty() {
                 ProjectionMask::none(builder.parquet_schema().num_columns())
             } else {
@@ -176,13 +183,13 @@ impl FormatReadBuilder for ParquetReadBuilder {
         if let Some(size) = batch_size {
             builder = builder.with_batch_size(size);
         }
-        let selected_row_groups = match context.split() {
+        let selected_row_groups = match split {
             Some((start, length)) if start != 0 || length != 0 => Some(
                 ArrowReader::filter_row_groups_by_byte_range(builder.metadata(), start, length)?,
             ),
             _ => None,
         };
-        if let (Some(predicate), Some(schema)) = (filter, projected_schema) {
+        if let (Some(predicate), Some(schema)) = (filter, &projected_schema) {
             let options = ArrowReaderOptions::builder()
                 .with_row_group_filtering_enabled(row_group_filtering_enabled)
                 .with_row_selection_enabled(row_selection_enabled)
@@ -191,7 +198,7 @@ impl FormatReadBuilder for ParquetReadBuilder {
                 builder,
                 predicate,
                 schema,
-                id_to_constant,
+                &id_to_constant,
                 positional,
                 selected_row_groups,
                 &options,
@@ -200,23 +207,32 @@ impl FormatReadBuilder for ParquetReadBuilder {
             builder = builder.with_row_groups(groups);
         }
 
-        let mut transformer = projected_schema
-            .map(|schema| RecordBatchTransformer::for_projection(schema.clone(), id_to_constant))
+        let transformer = projected_schema
+            .map(|schema| RecordBatchTransformer::for_projection(schema, &id_to_constant))
             .transpose()?;
-        let engine_projection = context.take_engine_projection();
-        let stream = builder.build()?.map(move |batch| {
-            let batch = batch?;
-            let batch = match &mut transformer {
-                Some(transformer) => transformer.process_record_batch(batch)?,
-                None => batch,
-            };
-            match &engine_projection {
-                Some(projection) => cast_batch_to_engine_projection(batch, projection),
-                None => Ok(batch),
-            }
-        });
-
-        Ok(Box::pin(stream))
+        // A physical leaf mask omits the virtual row number from the stream schema,
+        // but the decoder still emits it. An unrestricted projection already includes it.
+        let row_number = builder
+            .schema()
+            .fields()
+            .last()
+            .filter(|_| install_row_number)
+            .cloned();
+        let stream = builder.build()?;
+        let mut source_schema = stream.schema().clone();
+        if let Some(field) = row_number
+            && source_schema.fields().last() != Some(&field)
+        {
+            let mut fields = source_schema.fields().to_vec();
+            fields.push(field);
+            source_schema = Arc::new(ArrowSchema::new(fields));
+        }
+        ArrowBatchReader::try_new(
+            source_schema,
+            stream.map(|batch| batch.map_err(Error::from)),
+            transformer,
+            engine_projection,
+        )
     }
 }
 

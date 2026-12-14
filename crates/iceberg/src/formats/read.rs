@@ -17,14 +17,16 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use futures::{Future, Stream, StreamExt};
+use futures::{Future, Stream};
 use typed_builder::TypedBuilder;
 
+use super::model::DynFormatModelRef;
 use crate::Result;
+use crate::encryption::SensitiveBytes;
 use crate::expr::BoundPredicate;
 use crate::io::InputFile;
 use crate::spec::{Literal, NameMapping, SchemaRef};
@@ -36,129 +38,63 @@ pub type BoxBatchStream<D> = BoxStream<'static, Result<D>>;
 pub trait FileReader: Stream<Item = Result<Self::Data>> + Send + 'static {
     /// In-memory record or batch yielded by the stream.
     type Data: Send + 'static;
+    /// Engine schema of the decoded data.
+    type Schema: Send + Sync + 'static;
+
+    /// Returns the output schema before any records are read, including for empty files.
+    fn schema(&self) -> &Self::Schema;
 }
 
-impl<D, R> FileReader for R
-where
-    D: Send + 'static,
-    R: Stream<Item = Result<D>> + Send + 'static,
-{
-    type Data = D;
-}
+/// A file reader whose concrete stream type is erased.
+pub type BoxFileReader<D, S> = Pin<Box<dyn FileReader<Data = D, Schema = S, Item = Result<D>>>>;
 
 /// Input file and options for one read.
 #[derive(TypedBuilder)]
 #[builder(field_defaults(setter(prefix = "with_")))]
 #[non_exhaustive]
 pub struct ReaderBuilderContext<S> {
-    input_file: InputFile,
-    #[builder(default, setter(strip_option))]
-    split: Option<(u64, u64)>,
-    #[builder(default, setter(strip_option))]
-    projected_schema: Option<SchemaRef>,
-    #[builder(default, setter(strip_option))]
-    engine_projection: Option<S>,
-    #[builder(default = true)]
-    case_sensitive: bool,
-    #[builder(default, setter(strip_option))]
-    filter: Option<BoundPredicate>,
-    #[builder(default)]
-    properties: HashMap<String, String>,
-    #[builder(default, setter(strip_option))]
-    batch_size: Option<usize>,
-    #[builder(default)]
-    id_to_constant: HashMap<i32, Literal>,
-    #[builder(default, setter(strip_option))]
-    name_mapping: Option<Arc<NameMapping>>,
-    #[builder(default, setter(strip_option, into))]
-    key_metadata: Option<Vec<u8>>,
-}
-
-impl<S> ReaderBuilderContext<S> {
-    /// Creates a context for reading the whole file with default options.
-    pub fn new(input_file: InputFile) -> Self {
-        Self::builder().with_input_file(input_file).build()
-    }
-
     /// File to read.
-    pub fn input_file(&self) -> &InputFile {
-        &self.input_file
-    }
-
+    pub input_file: InputFile,
     /// Byte range as a start offset and length.
-    pub fn split(&self) -> Option<(u64, u64)> {
-        self.split
-    }
-
-    /// Iceberg schema to project.
-    pub fn projected_schema(&self) -> Option<&SchemaRef> {
-        self.projected_schema.as_ref()
-    }
-
-    /// Engine schema to project.
-    pub fn engine_projection(&self) -> Option<&S> {
-        self.engine_projection.as_ref()
-    }
-
+    #[builder(default, setter(strip_option))]
+    pub split: Option<(u64, u64)>,
+    /// Iceberg projection, or the full file schema when omitted.
+    #[builder(default, setter(strip_option))]
+    pub projected_schema: Option<SchemaRef>,
+    /// Optional engine representation of the projected data.
+    #[builder(default, setter(strip_option))]
+    pub engine_projection: Option<S>,
     /// Whether field matching and predicate binding are case-sensitive.
-    pub fn case_sensitive(&self) -> bool {
-        self.case_sensitive
-    }
-
+    #[builder(default = true)]
+    pub case_sensitive: bool,
     /// Best-effort pushdown predicate. Callers apply residuals for exact filtering.
-    pub fn filter(&self) -> Option<&BoundPredicate> {
-        self.filter.as_ref()
-    }
-
+    #[builder(default, setter(strip_option))]
+    pub filter: Option<BoundPredicate>,
     /// Format-specific reader properties.
-    pub fn properties(&self) -> &HashMap<String, String> {
-        &self.properties
-    }
-
+    #[builder(default)]
+    pub properties: HashMap<String, String>,
     /// Target number of records per batch.
-    pub fn batch_size(&self) -> Option<usize> {
-        self.batch_size
-    }
-
+    #[builder(default, setter(strip_option))]
+    pub batch_size: Option<usize>,
     /// Metadata-derived constant values keyed by Iceberg field ID.
-    pub fn id_to_constant(&self) -> &HashMap<i32, Literal> {
-        &self.id_to_constant
-    }
-
+    #[builder(default)]
+    pub id_to_constant: HashMap<i32, Literal>,
     /// Field ID mapping for files without embedded IDs.
-    pub fn name_mapping(&self) -> Option<&Arc<NameMapping>> {
-        self.name_mapping.as_ref()
-    }
-
+    #[builder(default, setter(strip_option))]
+    pub name_mapping: Option<Arc<NameMapping>>,
     /// Encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decryption.
-    pub fn key_metadata(&self) -> Option<&[u8]> {
-        self.key_metadata.as_deref()
-    }
-
-    /// Transfers the input file to the reader.
-    pub fn into_input_file(self) -> InputFile {
-        self.input_file
-    }
-
-    /// Takes the engine projection for the output stream.
-    pub fn take_engine_projection(&mut self) -> Option<S> {
-        self.engine_projection.take()
-    }
-
-    /// Takes the pushdown predicate for the file reader.
-    pub fn take_filter(&mut self) -> Option<BoundPredicate> {
-        self.filter.take()
-    }
+    #[builder(default, setter(strip_option))]
+    pub key_metadata: Option<SensitiveBytes>,
 }
 
 /// Opens a typed reader for one input file.
-pub trait FormatReadBuilder: Send + Sync + 'static {
+pub trait FileReaderBuilder: Send + Sync + 'static {
     /// In-memory record or batch type.
     type Data: Send + 'static;
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
     /// Stream returned by this builder.
-    type Reader: FileReader<Data = Self::Data>;
+    type Reader: FileReader<Data = Self::Data, Schema = Self::Schema>;
 
     /// Opens the input file using the supplied options.
     fn build(
@@ -167,35 +103,9 @@ pub trait FormatReadBuilder: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Reader>> + Send;
 }
 
-/// A [`FormatReadBuilder`] with its concrete stream type erased.
-pub trait DynFormatReadBuilder: Send + Sync + 'static {
-    /// In-memory record or batch type.
-    type Data: Send + 'static;
-    /// Engine schema for the in-memory data.
-    type Schema: Send + Sync + 'static;
-
-    /// Opens a stream for this input file.
-    fn build(
-        &self,
-        context: ReaderBuilderContext<Self::Schema>,
-    ) -> BoxFuture<'_, Result<BoxBatchStream<Self::Data>>>;
-}
-
-impl<B: FormatReadBuilder> DynFormatReadBuilder for B {
-    type Data = B::Data;
-    type Schema = B::Schema;
-
-    fn build(
-        &self,
-        context: ReaderBuilderContext<B::Schema>,
-    ) -> BoxFuture<'_, Result<BoxBatchStream<B::Data>>> {
-        Box::pin(async move { Ok(FormatReadBuilder::build(self, context).await?.boxed()) })
-    }
-}
-
 /// Fluent builder for reading an [`InputFile`](crate::io::InputFile) into `D`.
 pub struct ReadBuilder<D, S = ()> {
-    builder: Arc<dyn DynFormatReadBuilder<Data = D, Schema = S>>,
+    model: DynFormatModelRef<D, S>,
     context: ReaderBuilderContext<S>,
 }
 
@@ -210,13 +120,12 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    pub(crate) fn new(
-        builder: Arc<dyn DynFormatReadBuilder<Data = D, Schema = S>>,
-        input_file: InputFile,
-    ) -> Self {
+    pub(crate) fn new(model: DynFormatModelRef<D, S>, input_file: InputFile) -> Self {
         Self {
-            builder,
-            context: ReaderBuilderContext::new(input_file),
+            model,
+            context: ReaderBuilderContext::builder()
+                .with_input_file(input_file)
+                .build(),
         }
     }
 
@@ -288,13 +197,13 @@ where
     }
 
     /// Sets encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decrypting an encrypted file.
-    pub fn with_key_metadata(mut self, key_metadata: impl Into<Vec<u8>>) -> Self {
-        self.context.key_metadata = Some(key_metadata.into());
+    pub fn with_key_metadata(mut self, key_metadata: impl Into<Box<[u8]>>) -> Self {
+        self.context.key_metadata = Some(SensitiveBytes::new(key_metadata));
         self
     }
 
     /// Opens the file and returns the output stream.
-    pub async fn build(self) -> Result<BoxBatchStream<D>> {
-        self.builder.build(self.context).await
+    pub async fn build(self) -> Result<BoxFileReader<D, S>> {
+        self.model.open_reader(self.context).await
     }
 }

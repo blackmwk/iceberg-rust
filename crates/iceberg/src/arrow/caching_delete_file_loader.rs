@@ -107,7 +107,7 @@ impl CachingDeleteFileLoader {
             file_io,
             concurrency_limit_data_files,
             runtime,
-            FormatModelRegistry::default_registry().clone(),
+            FormatModelRegistry::new(),
         )
     }
 

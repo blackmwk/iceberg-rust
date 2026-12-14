@@ -18,9 +18,9 @@
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, RwLock};
 
-use super::model::DynFormatModel;
+use super::model::{DynFormatModelRef, FormatModel};
 use super::{
     DataWriteBuilder, EqualityDeleteWriteBuilder, ModelWriteBuilder, PositionDeleteWriteBuilder,
     ReadBuilder,
@@ -54,8 +54,6 @@ impl fmt::Debug for RegisteredModel {
     }
 }
 
-static DEFAULT_REGISTRY: LazyLock<FormatModelRegistry> = LazyLock::new(FormatModelRegistry::new);
-
 /// Registry of [`FormatModel`](super::FormatModel) implementations keyed by file format and in-memory data type.
 #[derive(Clone, Debug, Default)]
 pub struct FormatModelRegistry {
@@ -68,24 +66,15 @@ impl FormatModelRegistry {
         Self::default()
     }
 
-    /// Returns the process-wide registry used by default by tables and writers.
-    pub fn default_registry() -> &'static Self {
-        &DEFAULT_REGISTRY
-    }
-
     /// Registers a [`FormatModel`](super::FormatModel).
     ///
     /// # Errors
     ///
     /// Returns [`ErrorKind::DataInvalid`] if a model is already registered for
     /// the same file format and in-memory data type.
-    pub fn register<D, S>(&self, model: Arc<dyn DynFormatModel<Data = D, Schema = S>>) -> Result<()>
-    where
-        D: Send + 'static,
-        S: Send + Sync + 'static,
-    {
+    pub fn register<F: FormatModel>(&self, model: F) -> Result<()> {
         let format = model.format();
-        let data_type_id = TypeId::of::<D>();
+        let data_type_id = TypeId::of::<F::Data>();
         let key = FormatModelKey {
             file_format: format,
             data_type_id,
@@ -98,13 +87,14 @@ impl FormatModelRegistry {
             return Err(invalid_data!(
                 "Cannot register format model for format={format} data_type={}: \
                  already registered with schema_type_id={:?}",
-                type_name::<D>(),
+                type_name::<F::Data>(),
                 existing.schema_type_id
             ));
         }
+        let model: DynFormatModelRef<F::Data, F::Schema> = Arc::new(model);
         guard.insert(key, RegisteredModel {
             data_type_id,
-            schema_type_id: TypeId::of::<S>(),
+            schema_type_id: TypeId::of::<F::Schema>(),
             model: Arc::new(model),
         });
         Ok(())
@@ -116,10 +106,7 @@ impl FormatModelRegistry {
     ///
     /// Returns [`ErrorKind::FeatureUnsupported`] if no model is registered for `(format, D)`,
     /// or [`ErrorKind::DataInvalid`] if the registered model expects a different engine schema `S`.
-    pub fn model<D, S>(
-        &self,
-        format: DataFileFormat,
-    ) -> Result<Arc<dyn DynFormatModel<Data = D, Schema = S>>>
+    pub fn model<D, S>(&self, format: DataFileFormat) -> Result<DynFormatModelRef<D, S>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
@@ -138,7 +125,7 @@ impl FormatModelRegistry {
     pub(crate) fn get_model<D, S>(
         &self,
         format: DataFileFormat,
-    ) -> Result<Option<Arc<dyn DynFormatModel<Data = D, Schema = S>>>>
+    ) -> Result<Option<DynFormatModelRef<D, S>>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
@@ -165,7 +152,7 @@ impl FormatModelRegistry {
         }
         entry
             .model
-            .downcast_ref::<Arc<dyn DynFormatModel<Data = D, Schema = S>>>()
+            .downcast_ref::<DynFormatModelRef<D, S>>()
             .cloned()
             .map(Some)
             .ok_or_else(|| {
@@ -189,10 +176,7 @@ impl FormatModelRegistry {
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        Ok(ReadBuilder::new(
-            self.model::<D, S>(format)?.read_builder(),
-            input_file,
-        ))
+        Ok(ReadBuilder::new(self.model::<D, S>(format)?, input_file))
     }
 
     /// Creates a physical [`ModelWriteBuilder`] for `format` and `output_file`.
@@ -206,7 +190,7 @@ impl FormatModelRegistry {
         S: Send + Sync + 'static,
     {
         Ok(ModelWriteBuilder::new(
-            self.model::<D, S>(format)?.write_builder(),
+            self.model::<D, S>(format)?,
             output_file,
         ))
     }
@@ -264,9 +248,34 @@ mod tests {
     use futures::TryStreamExt;
 
     use super::FormatModelRegistry;
+    use crate::Catalog;
     use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
     use crate::io::FileIO;
+    use crate::memory::tests::{create_table_with_namespace, new_memory_catalog};
     use crate::spec::{DataFileFormat, PartitionSpec, Schema};
+
+    #[tokio::test]
+    async fn default_registry_is_shared_only_within_a_catalog() -> crate::Result<()> {
+        let catalog = new_memory_catalog().await;
+        let table = create_table_with_namespace(&catalog).await;
+        table.format_model_registry().register(CustomFormatModel)?;
+
+        let reloaded = catalog.load_table(table.identifier()).await?;
+        reloaded
+            .format_model_registry()
+            .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)?;
+
+        let other = create_table_with_namespace(&new_memory_catalog().await).await;
+        assert_eq!(
+            other
+                .format_model_registry()
+                .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::FeatureUnsupported,
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn registry_registers_custom_non_arrow_model_and_isolates_instances() {
@@ -277,7 +286,7 @@ mod tests {
                 .is_err()
         );
 
-        isolated.register(Arc::new(CustomFormatModel)).unwrap();
+        isolated.register(CustomFormatModel).unwrap();
         assert_eq!(
             isolated
                 .model::<(), CustomEngineSchema>(DataFileFormat::Orc)
@@ -293,7 +302,7 @@ mod tests {
             crate::ErrorKind::DataInvalid,
         );
         assert!(
-            FormatModelRegistry::default_registry()
+            FormatModelRegistry::new()
                 .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
                 .is_err()
         );

@@ -32,7 +32,7 @@ use futures::TryStreamExt;
 use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::encryption::{SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
-use iceberg::formats::{FormatModel, FormatModelRegistry, FormatReadBuilder, ReaderBuilderContext};
+use iceberg::formats::{FileReaderBuilder, FormatModel, FormatModelRegistry, ReaderBuilderContext};
 use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
 use iceberg::metadata_columns::{RESERVED_COL_NAME_POS, get_metadata_field};
@@ -61,10 +61,8 @@ use tempfile::TempDir;
 
 fn format_registry() -> FormatModelRegistry {
     let registry = FormatModelRegistry::new();
-    registry
-        .register(Arc::new(ParquetFormatModel::new()))
-        .unwrap();
-    registry.register(Arc::new(AvroFormatModel::new())).unwrap();
+    registry.register(ParquetFormatModel::new()).unwrap();
+    registry.register(AvroFormatModel::new()).unwrap();
     registry
 }
 
@@ -123,13 +121,9 @@ async fn read_metadata_value(
 #[test]
 fn registry_rejects_duplicate_registration_and_schema_type_mismatch() {
     let registry = FormatModelRegistry::new();
-    registry
-        .register(Arc::new(ParquetFormatModel::new()))
-        .unwrap();
+    registry.register(ParquetFormatModel::new()).unwrap();
 
-    let dup_err = registry
-        .register(Arc::new(ParquetFormatModel::new()))
-        .unwrap_err();
+    let dup_err = registry.register(ParquetFormatModel::new()).unwrap_err();
     assert_eq!(dup_err.kind(), ErrorKind::DataInvalid);
 
     let schema_mismatch = registry
@@ -393,17 +387,16 @@ async fn data_writer_coerces_engine_schema_and_engine_projection_widens_output(
         Field::new("id", DataType::Int64, false),
         Field::new("name", DataType::LargeUtf8, true),
     ]));
-    let batches: Vec<RecordBatch> = registry
+    let reader = registry
         .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
         .unwrap()
         .project(schema)
         .engine_projection(read_engine_schema.clone())
         .build()
         .await
-        .unwrap()
-        .try_collect()
-        .await
         .unwrap();
+    assert_eq!(reader.schema(), &read_engine_schema);
+    let batches: Vec<RecordBatch> = reader.try_collect().await.unwrap();
     let actual = concat_batches(&read_engine_schema, &batches).unwrap();
     let expected = RecordBatch::try_new(read_engine_schema, vec![
         Arc::new(Int64Array::from(vec![7i64, 8, 9])),
@@ -441,16 +434,18 @@ async fn data_writer_empty_file_roundtrips_zero_rows(#[case] format: DataFileFor
     assert_eq!(df.record_count(), 0);
     assert!(df.file_size_in_bytes() > 0);
 
-    let batches: Vec<RecordBatch> = registry
+    let reader = registry
         .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
         .unwrap()
-        .project(schema)
+        .project(schema.clone())
         .build()
         .await
-        .unwrap()
-        .try_collect()
-        .await
         .unwrap();
+    assert_eq!(
+        reader.schema(),
+        &Arc::new(schema_to_arrow_schema(&schema).unwrap())
+    );
+    let batches: Vec<RecordBatch> = reader.try_collect().await.unwrap();
     let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
     assert_eq!(rows, 0);
 }
@@ -582,7 +577,7 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
             .unwrap(),
     );
 
-    let batches: Vec<RecordBatch> = registry
+    let reader = registry
         .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
         .unwrap()
         .project(read_schema.clone())
@@ -592,11 +587,12 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
         ]))
         .build()
         .await
-        .unwrap()
-        .try_collect()
-        .await
         .unwrap();
-
+    let output_schema = reader.schema().clone();
+    let batches: Vec<RecordBatch> = reader.try_collect().await.unwrap();
+    for batch in &batches {
+        assert_eq!(batch.schema(), output_schema);
+    }
     let expected_arrow = Arc::new(schema_to_arrow_schema(&read_schema).unwrap());
     let actual = concat_batches(&expected_arrow, &batches).unwrap();
     let expected = RecordBatch::try_new(expected_arrow, vec![
@@ -609,6 +605,31 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
     ])
     .unwrap();
     assert_eq!(actual, expected);
+
+    let added_and_pos = Schema::builder()
+        .with_fields([
+            read_schema.field_by_name("added_def").unwrap().clone(),
+            read_schema
+                .field_by_name(RESERVED_COL_NAME_POS)
+                .unwrap()
+                .clone(),
+        ])
+        .build()
+        .unwrap();
+    let reader = registry
+        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .unwrap()
+        .project(Arc::new(added_and_pos))
+        .build()
+        .await
+        .unwrap();
+    let output_schema = reader.schema().clone();
+    let batches: Vec<RecordBatch> = reader.try_collect().await.unwrap();
+    let actual = concat_batches(&output_schema, &batches).unwrap();
+    assert_eq!(
+        actual.columns(),
+        expected.project(&[2, 5]).unwrap().columns()
+    );
 }
 
 #[rstest]
@@ -1031,7 +1052,7 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
     let mut start = 0u64;
     while start < total_len {
         let len = (total_len - start).min(step);
-        let batches: Vec<RecordBatch> = registry
+        let reader = registry
             .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
             .unwrap()
             .project(read_schema.clone())
@@ -1039,11 +1060,11 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
             .batch_size(7)
             .build()
             .await
-            .unwrap()
-            .try_collect()
-            .await
             .unwrap();
+        let output_schema = reader.schema().clone();
+        let batches: Vec<RecordBatch> = reader.try_collect().await.unwrap();
         for b in batches {
+            assert_eq!(b.schema(), output_schema);
             let ids = b
                 .column(0)
                 .as_any()
@@ -1293,17 +1314,17 @@ async fn registered_parquet_scan_preserves_row_lineage(
     Ok(())
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct TrackingParquetModel {
     reads: Arc<Mutex<Vec<String>>>,
 }
 
 struct TrackingReadBuilder(Arc<Mutex<Vec<String>>>);
 
-impl FormatReadBuilder for TrackingReadBuilder {
+impl FileReaderBuilder for TrackingReadBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type Reader = <iceberg_format_parquet::ParquetReadBuilder as FormatReadBuilder>::Reader;
+    type Reader = <iceberg_format_parquet::ParquetReadBuilder as FileReaderBuilder>::Reader;
 
     async fn build(
         &self,
@@ -1312,7 +1333,7 @@ impl FormatReadBuilder for TrackingReadBuilder {
         self.0
             .lock()
             .unwrap()
-            .push(context.input_file().location().to_owned());
+            .push(context.input_file.location().to_owned());
         ParquetFormatModel.read_builder().build(context).await
     }
 }
@@ -1338,14 +1359,20 @@ impl FormatModel for TrackingParquetModel {
 
 #[rstest]
 #[case::native_parquet(None)]
-#[case::custom_parquet(Some(Arc::new(TrackingParquetModel::default())))]
+#[case::custom_parquet(Some(TrackingParquetModel::default()))]
 #[tokio::test]
 async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
-    #[case] parquet_override: Option<Arc<TrackingParquetModel>>,
+    #[case] parquet_override: Option<TrackingParquetModel>,
 ) {
     let temp_dir = TempDir::new().unwrap();
     let warehouse = format!("file://{}", temp_dir.path().join("warehouse").display());
+    let scan_registry = FormatModelRegistry::new();
+    scan_registry.register(AvroFormatModel).unwrap();
+    if let Some(model) = &parquet_override {
+        scan_registry.register(model.clone()).unwrap();
+    }
     let catalog = MemoryCatalogBuilder::default()
+        .with_format_model_registry(scan_registry)
         .with_storage_factory(Arc::new(LocalFsStorageFactory))
         .load(
             "memory",
@@ -1394,7 +1421,8 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
     let pq_df = pq_writer.close().await.unwrap();
 
     let avro_path = format!("{data_dir}/part-1.avro");
-    let mut av_writer = registry
+    let mut av_writer = table
+        .format_model_registry()
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             DataFileFormat::Avro,
             file_io.new_output(&avro_path).unwrap(),
@@ -1534,20 +1562,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .unwrap();
     ml_writer.close().await.unwrap();
 
-    let scan_registry = FormatModelRegistry::new();
-    scan_registry.register(Arc::new(AvroFormatModel)).unwrap();
-    if let Some(model) = &parquet_override {
-        scan_registry.register(model.clone()).unwrap();
-    }
-    let table = iceberg::table::Table::builder()
-        .file_io(table.file_io().clone())
-        .metadata(table.metadata_ref())
-        .identifier(table.identifier().clone())
-        .format_model_registry(scan_registry)
-        .runtime(iceberg::Runtime::try_current().unwrap())
-        .disable_cache()
-        .build()
-        .unwrap();
+    let table = catalog.load_table(table.identifier()).await.unwrap();
 
     let batches: Vec<RecordBatch> = table
         .scan()

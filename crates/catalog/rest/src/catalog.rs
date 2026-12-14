@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use iceberg::encryption::kms::{KeyManagementClient, KmsClientFactory};
+use iceberg::formats::FormatModelRegistry;
 use iceberg::io::{
     ADLS_SAS_TOKEN, FileIO, FileIOBuilder, GCS_TOKEN, S3_SESSION_TOKEN, StorageConfig,
     StorageCredential, StorageFactory,
@@ -89,6 +90,11 @@ impl CatalogBuilder for RestCatalogBuilder {
 
     fn with_runtime(mut self, runtime: Runtime) -> Self {
         self.inner = self.inner.with_runtime(runtime);
+        self
+    }
+
+    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.inner = self.inner.with_format_model_registry(registry);
         self
     }
 
@@ -524,6 +530,7 @@ pub struct RestSessionCatalog {
     /// Storage factory for creating FileIO instances.
     storage_factory: Option<Arc<dyn StorageFactory>>,
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
     /// Optional KMS client for encrypted tables.
     kms_client: Option<Arc<dyn KeyManagementClient>>,
 }
@@ -558,6 +565,7 @@ impl RestSessionCatalog {
             client,
             storage_factory,
             runtime,
+            format_model_registry: FormatModelRegistry::new(),
             kms_client,
         })
     }
@@ -995,7 +1003,8 @@ impl SessionCatalog for RestSessionCatalog {
             .identifier(table_ident.clone())
             .file_io(file_io)
             .metadata(response.metadata)
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             table_builder = table_builder.kms_client(kms_client);
         }
@@ -1088,7 +1097,8 @@ impl SessionCatalog for RestSessionCatalog {
             .identifier(table_ident.clone())
             .file_io(file_io)
             .metadata(response.metadata)
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             table_builder = table_builder.kms_client(kms_client);
         }
@@ -1243,7 +1253,8 @@ impl SessionCatalog for RestSessionCatalog {
             .file_io(file_io)
             .metadata(response.metadata)
             .metadata_location(metadata_location.clone())
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             table_builder = table_builder.kms_client(kms_client);
         }
@@ -1330,6 +1341,7 @@ pub struct RestSessionCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
+    format_model_registry: FormatModelRegistry,
 }
 
 impl RestSessionCatalogBuilder {
@@ -1416,6 +1428,12 @@ impl RestSessionCatalogBuilder {
         self
     }
 
+    /// Shares a file format registry with the tables returned by this session catalog.
+    pub fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = registry;
+        self
+    }
+
     /// Creates a new session catalog instance.
     ///
     /// Completes the server configuration handshake and initializes authentication.
@@ -1461,6 +1479,7 @@ impl RestSessionCatalogBuilder {
                 client,
                 storage_factory: self.storage_factory,
                 runtime,
+                format_model_registry: self.format_model_registry,
                 kms_client,
             })
         }

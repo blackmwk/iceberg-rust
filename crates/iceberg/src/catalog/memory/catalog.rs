@@ -29,6 +29,7 @@ use itertools::Itertools;
 use super::namespace_state::NamespaceState;
 use crate::encryption::kms::{KeyManagementClient, KmsClientFactory};
 use crate::error::invalid_data;
+use crate::formats::FormatModelRegistry;
 use crate::io::{FileIO, FileIOBuilder, MemoryStorageFactory, StorageFactory};
 use crate::runtime::Runtime;
 use crate::spec::{TableMetadata, TableMetadataBuilder};
@@ -50,6 +51,7 @@ pub struct MemoryCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
+    format_model_registry: FormatModelRegistry,
 }
 
 impl CatalogBuilder for MemoryCatalogBuilder {
@@ -67,6 +69,11 @@ impl CatalogBuilder for MemoryCatalogBuilder {
 
     fn with_runtime(mut self, runtime: Runtime) -> Self {
         self.runtime = Some(runtime);
+        self
+    }
+
+    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = registry;
         self
     }
 
@@ -94,6 +101,7 @@ impl CatalogBuilder for MemoryCatalogBuilder {
                 props,
                 self.storage_factory,
                 runtime,
+                self.format_model_registry,
                 kms_client,
             )
         }
@@ -114,6 +122,7 @@ pub struct MemoryCatalog {
     root_namespace_state: Mutex<NamespaceState>,
     file_io: FileIO,
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
     kms_client: Option<Arc<dyn KeyManagementClient>>,
 }
 
@@ -134,6 +143,7 @@ impl MemoryCatalog {
         props: HashMap<String, String>,
         storage_factory: Option<Arc<dyn StorageFactory>>,
         runtime: Runtime,
+        format_model_registry: FormatModelRegistry,
         kms_client: Option<Arc<dyn KeyManagementClient>>,
     ) -> Result<Self> {
         // Use provided factory or default to MemoryStorageFactory
@@ -145,6 +155,7 @@ impl MemoryCatalog {
             file_io: FileIOBuilder::new(factory).with_props(props).build(),
             root_namespace_state: Mutex::new(NamespaceState::default()),
             runtime,
+            format_model_registry,
             kms_client,
         })
     }
@@ -163,7 +174,8 @@ impl MemoryCatalog {
             .metadata(metadata)
             .metadata_location(metadata_location.to_string())
             .file_io(self.file_io.clone())
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -322,7 +334,8 @@ impl Catalog for MemoryCatalog {
             .metadata_location(metadata_location.to_string())
             .metadata(metadata)
             .identifier(table_ident)
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -392,7 +405,8 @@ impl Catalog for MemoryCatalog {
             .metadata_location(metadata_location)
             .metadata(metadata)
             .identifier(table_ident.clone())
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -569,7 +583,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn create_table_with_namespace<C: Catalog>(catalog: &C) -> Table {
+    pub(crate) async fn create_table_with_namespace<C: Catalog>(catalog: &C) -> Table {
         let namespace_ident = NamespaceIdent::new("abc".into());
         create_namespace(catalog, &namespace_ident).await;
 

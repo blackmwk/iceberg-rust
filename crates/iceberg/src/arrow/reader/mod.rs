@@ -66,7 +66,7 @@ impl ArrowReaderBuilder {
             options: ArrowReaderOptions::default(),
             file_io,
             runtime,
-            format_model_registry: FormatModelRegistry::default_registry().clone(),
+            format_model_registry: FormatModelRegistry::new(),
         }
     }
 

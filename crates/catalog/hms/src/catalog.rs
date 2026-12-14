@@ -27,6 +27,7 @@ use hive_metastore::{
     ThriftHiveMetastoreGetDatabaseException, ThriftHiveMetastoreGetTableReqException,
 };
 use iceberg::encryption::kms::{KeyManagementClient, KmsClientFactory};
+use iceberg::formats::FormatModelRegistry;
 use iceberg::io::{FileIO, FileIOBuilder, StorageFactory};
 use iceberg::spec::{TableMetadata, TableMetadataBuilder};
 use iceberg::table::Table;
@@ -59,6 +60,7 @@ pub struct HmsCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
+    format_model_registry: FormatModelRegistry,
 }
 
 impl CatalogBuilder for HmsCatalogBuilder {
@@ -76,6 +78,11 @@ impl CatalogBuilder for HmsCatalogBuilder {
 
     fn with_runtime(mut self, runtime: Runtime) -> Self {
         self.runtime = Some(runtime);
+        self
+    }
+
+    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = registry;
         self
     }
 
@@ -102,6 +109,7 @@ impl CatalogBuilder for HmsCatalogBuilder {
                 props,
                 self.storage_factory,
                 runtime,
+                self.format_model_registry,
                 kms_client,
             )
         }
@@ -173,6 +181,7 @@ pub struct HmsCatalog {
     client: HmsClient,
     file_io: FileIO,
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
     kms_client: Option<Arc<dyn KeyManagementClient>>,
 }
 
@@ -193,6 +202,7 @@ impl HmsCatalog {
         props: HashMap<String, String>,
         storage_factory: Option<Arc<dyn StorageFactory>>,
         runtime: Runtime,
+        format_model_registry: FormatModelRegistry,
         kms_client: Option<Arc<dyn KeyManagementClient>>,
     ) -> Result<Self> {
         let address = properties
@@ -233,6 +243,7 @@ impl HmsCatalog {
             client: HmsClient(client),
             file_io,
             runtime,
+            format_model_registry,
             kms_client,
         })
     }
@@ -541,7 +552,8 @@ impl Catalog for HmsCatalog {
             .metadata_location(metadata_location_str)
             .metadata(metadata)
             .identifier(TableIdent::new(NamespaceIdent::new(db_name), table_name))
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -588,7 +600,8 @@ impl Catalog for HmsCatalog {
                 NamespaceIdent::new(db_name),
                 table.name.clone(),
             ))
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }

@@ -24,7 +24,7 @@ use futures::{StreamExt, TryStreamExt};
 use parquet::arrow::{PARQUET_FIELD_ID_META_KEY, ParquetRecordBatchStreamBuilder};
 
 use crate::arrow::ArrowReader;
-use crate::arrow::format::scan_read_builder;
+use crate::arrow::format::scan_format_model;
 use crate::arrow::reader::ParquetReadOptions;
 use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
 use crate::arrow::scan_metrics::ScanMetrics;
@@ -61,11 +61,7 @@ pub(crate) struct BasicDeleteFileLoader {
 impl BasicDeleteFileLoader {
     #[cfg(test)]
     pub fn new(file_io: FileIO, scan_metrics: ScanMetrics) -> Self {
-        Self::new_with_registry(
-            file_io,
-            scan_metrics,
-            FormatModelRegistry::default_registry().clone(),
-        )
+        Self::new_with_registry(file_io, scan_metrics, FormatModelRegistry::new())
     }
 
     pub(crate) fn new_with_registry(
@@ -92,7 +88,7 @@ impl BasicDeleteFileLoader {
         &self,
         task: &FileScanTaskDeleteFile,
     ) -> Result<ArrowRecordBatchStream> {
-        let Some(reader) = scan_read_builder(&self.format_model_registry, task.file_format())?
+        let Some(model) = scan_format_model(&self.format_model_registry, task.file_format())?
         else {
             return self
                 .parquet_to_batch_stream(
@@ -112,14 +108,14 @@ impl BasicDeleteFileLoader {
             .bytes_read_counter()
             .fetch_add(file_size, std::sync::atomic::Ordering::Relaxed);
 
-        let mut builder = ReadBuilder::new(reader, input_file);
+        let mut builder = ReadBuilder::new(model, input_file);
         if task.file_type() == DataContentType::PositionDeletes {
             builder = builder.project(position_delete_schema());
         }
         if let Some(km) = task.key_metadata() {
-            builder = builder.with_key_metadata(km.to_vec());
+            builder = builder.with_key_metadata(km);
         }
-        builder.build().await
+        Ok(builder.build().await?)
     }
 
     /// Loads a RecordBatchStream for a given datafile.

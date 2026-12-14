@@ -881,8 +881,7 @@ pub struct RecordBatchTransformer {
     // Iceberg projection rules (name mapping / initial-default / null)
     virtual_fields: HashSet<i32>,
 
-    // BatchTransform gets lazily constructed based on the schema of
-    // the first RecordBatch we receive from the file
+    // Prepared from the decoded file schema or lazily from the first batch.
     batch_transform: Option<BatchTransform>,
 }
 
@@ -915,17 +914,28 @@ impl RecordBatchTransformer {
                 )?
             }
             None => {
-                self.batch_transform = Some(Self::generate_batch_transform(
-                    record_batch.schema_ref(),
-                    self.snapshot_schema.as_ref(),
-                    &self.projected_iceberg_field_ids,
-                    &self.constant_fields,
-                    &self.virtual_fields,
-                )?);
-
+                self.prepare(record_batch.schema_ref())?;
                 self.process_record_batch(record_batch)?
             }
         })
+    }
+
+    pub(crate) fn prepare(&mut self, source_schema: &ArrowSchemaRef) -> Result<ArrowSchemaRef> {
+        let transform = Self::generate_batch_transform(
+            source_schema,
+            self.snapshot_schema.as_ref(),
+            &self.projected_iceberg_field_ids,
+            &self.constant_fields,
+            &self.virtual_fields,
+        )?;
+        let output_schema = match &transform {
+            BatchTransform::PassThrough => source_schema,
+            BatchTransform::Modify { target_schema, .. }
+            | BatchTransform::ModifySchema { target_schema } => target_schema,
+        }
+        .clone();
+        self.batch_transform = Some(transform);
+        Ok(output_schema)
     }
 
     // Compare the schema of the incoming RecordBatches to the schema of

@@ -45,7 +45,7 @@ use super::row_lineage::synthesize_row_id_column;
 use super::{ArrowFileReader, ArrowReader, ParquetReadOptions, coerce_list_layouts};
 use crate::arrow::build_partition_constant;
 use crate::arrow::caching_delete_file_loader::CachingDeleteFileLoader;
-use crate::arrow::format::{ArrowFormatReadBuilder, scan_read_builder};
+use crate::arrow::format::{ArrowFormatModelRef, scan_format_model};
 use crate::arrow::int96::coerce_int96_timestamps;
 use crate::arrow::record_batch_transformer::{RecordBatchTransformerBuilder, constants_map};
 use crate::arrow::scan_metrics::{CountingFileRead, ScanMetrics, ScanResult};
@@ -168,10 +168,10 @@ impl FileScanTaskReader {
             return Ok(Box::pin(futures::stream::empty()));
         }
 
-        if let Some(reader) =
-            scan_read_builder(&self.format_model_registry, task.data_file_format())?
+        if let Some(model) =
+            scan_format_model(&self.format_model_registry, task.data_file_format())?
         {
-            return self.process_with_format_model(task, reader).await;
+            return self.process_with_format_model(task, model).await;
         }
 
         let should_load_page_index = (self.row_selection_enabled && task.predicate().is_some())
@@ -706,7 +706,7 @@ impl FileScanTaskReader {
     async fn process_with_format_model(
         self,
         task: FileScanTask,
-        reader: ArrowFormatReadBuilder,
+        model: ArrowFormatModelRef,
     ) -> Result<ArrowRecordBatchStream> {
         let delete_filter_rx = self
             .delete_file_loader
@@ -784,7 +784,7 @@ impl FileScanTaskReader {
             .fetch_add(task.file_size_in_bytes(), Ordering::Relaxed);
 
         let mut read_builder =
-            ReadBuilder::new(reader, self.file_io.new_input(task.data_file_path())?)
+            ReadBuilder::new(model, self.file_io.new_input(task.data_file_path())?)
                 .project(read_schema)
                 .case_sensitive(task.case_sensitive());
 
@@ -812,7 +812,7 @@ impl FileScanTaskReader {
             read_builder = read_builder.with_name_mapping(Arc::clone(nm));
         }
         if let Some(km) = task.key_metadata() {
-            read_builder = read_builder.with_key_metadata(km.to_vec());
+            read_builder = read_builder.with_key_metadata(km);
         }
         if let (Some(spec), Some(data)) = (task.partition_spec(), task.partition()) {
             let part_consts: HashMap<i32, Literal> = constants_map(spec, data, task.schema())?

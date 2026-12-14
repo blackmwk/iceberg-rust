@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 use crate::encryption::kms::KmsClientFactory;
 use crate::error::invalid_data;
+use crate::formats::FormatModelRegistry;
 use crate::io::StorageFactory;
 use crate::runtime::Runtime;
 use crate::spec::{
@@ -184,6 +185,9 @@ pub trait CatalogBuilder: Default + Debug + Send + Sync {
     /// it creates. Tasks such as scan planning and delete file processing
     /// will be spawned on this runtime.
     fn with_runtime(self, runtime: Runtime) -> Self;
+
+    /// Shares a file format registry with tables created, registered, or loaded by the catalog.
+    fn with_format_model_registry(self, registry: FormatModelRegistry) -> Self;
 
     /// Create a new catalog instance.
     fn load(

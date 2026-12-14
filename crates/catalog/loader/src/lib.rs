@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use iceberg::encryption::kms::KmsClientFactory;
+use iceberg::formats::FormatModelRegistry;
 use iceberg::io::StorageFactory;
 use iceberg::{Catalog, CatalogBuilder, Error, ErrorKind, Result, Runtime};
 use iceberg_catalog_glue::GlueCatalogBuilder;
@@ -65,6 +66,12 @@ pub trait BoxedCatalogBuilder: Send {
     /// tasks on; see [`CatalogBuilder::with_runtime`].
     fn with_runtime(self: Box<Self>, runtime: Runtime) -> Box<dyn BoxedCatalogBuilder>;
 
+    /// Shares the file format registry with the catalog's tables.
+    fn with_format_model_registry(
+        self: Box<Self>,
+        registry: FormatModelRegistry,
+    ) -> Box<dyn BoxedCatalogBuilder>;
+
     async fn load(
         self: Box<Self>,
         name: String,
@@ -93,6 +100,13 @@ impl<T: CatalogBuilder + 'static> BoxedCatalogBuilder for T {
 
     fn with_runtime(self: Box<Self>, runtime: Runtime) -> Box<dyn BoxedCatalogBuilder> {
         Box::new(CatalogBuilder::with_runtime(*self, runtime))
+    }
+
+    fn with_format_model_registry(
+        self: Box<Self>,
+        registry: FormatModelRegistry,
+    ) -> Box<dyn BoxedCatalogBuilder> {
+        Box::new(CatalogBuilder::with_format_model_registry(*self, registry))
     }
 
     async fn load(
@@ -131,6 +145,7 @@ pub struct CatalogLoader<'a> {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
+    format_model_registry: Option<FormatModelRegistry>,
 }
 
 impl<'a> From<&'a str> for CatalogLoader<'a> {
@@ -140,6 +155,7 @@ impl<'a> From<&'a str> for CatalogLoader<'a> {
             storage_factory: None,
             kms_client_factory: None,
             runtime: None,
+            format_model_registry: None,
         }
     }
 }
@@ -169,6 +185,12 @@ impl CatalogLoader<'_> {
         self
     }
 
+    /// Shares the file format registry with the catalog's tables.
+    pub fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = Some(registry);
+        self
+    }
+
     pub async fn load(
         self,
         name: String,
@@ -189,6 +211,9 @@ impl CatalogLoader<'_> {
         if let Some(runtime) = self.runtime {
             builder = builder.with_runtime(runtime);
         }
+        if let Some(registry) = self.format_model_registry {
+            builder = builder.with_format_model_registry(registry);
+        }
         builder
     }
 }
@@ -199,6 +224,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use iceberg::encryption::kms::{KmsClientFactory, MemoryKmsClientFactory};
+    use iceberg::formats::FormatModelRegistry;
     use iceberg::io::{LocalFsStorageFactory, StorageFactory};
     use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalog, MemoryCatalogBuilder};
     use iceberg::{CatalogBuilder, Result, Runtime};
@@ -390,6 +416,7 @@ mod tests {
         storage_factory: Option<Arc<dyn StorageFactory>>,
         kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
         runtime: Option<Runtime>,
+        format_model_registry: Option<FormatModelRegistry>,
     }
 
     /// A memory catalog builder that records the settings it is given.
@@ -413,6 +440,11 @@ mod tests {
 
         fn with_runtime(self, runtime: Runtime) -> Self {
             self.recorded.lock().unwrap().runtime = Some(runtime);
+            self
+        }
+
+        fn with_format_model_registry(self, registry: FormatModelRegistry) -> Self {
+            self.recorded.lock().unwrap().format_model_registry = Some(registry);
             self
         }
 
@@ -494,9 +526,11 @@ mod tests {
             .with_storage_factory(storage_factory.clone())
             .with_kms_client_factory(kms_client_factory.clone())
             .with_runtime(Runtime::new(&tokio_runtime))
+            .with_format_model_registry(FormatModelRegistry::new())
             .configure(builder);
 
         let recorded = std::mem::take(&mut *recorded.lock().unwrap());
+        assert!(recorded.format_model_registry.is_some());
         assert!(Arc::ptr_eq(
             &recorded.storage_factory.unwrap(),
             &storage_factory
@@ -518,6 +552,7 @@ mod tests {
             storage_factory: None,
             kms_client_factory: None,
             runtime: None,
+            format_model_registry: None,
         }));
     }
 

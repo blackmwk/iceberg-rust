@@ -29,15 +29,16 @@ mod registry;
 mod test_utils;
 mod write;
 
-/// Object-safe adapters for sharing format models and builders through [`Arc`](std::sync::Arc).
+/// Object-safe adapters for registered format models and their file appenders.
 pub mod dynamic {
-    pub use super::model::DynFormatModel;
-    pub use super::read::DynFormatReadBuilder;
-    pub use super::write::{DynFileAppender, DynFormatWriteBuilder};
+    pub use super::model::{DynFormatModel, DynFormatModelRef};
+    pub use super::write::DynFileAppender;
 }
 
 pub use model::FormatModel;
-pub use read::{BoxBatchStream, FileReader, FormatReadBuilder, ReadBuilder, ReaderBuilderContext};
+pub use read::{
+    BoxBatchStream, BoxFileReader, FileReader, FileReaderBuilder, ReadBuilder, ReaderBuilderContext,
+};
 pub use registry::FormatModelRegistry;
 pub use write::{
     DataWriteBuilder, DataWriter, EqualityDeleteWriteBuilder, EqualityDeleteWriter, FileAppender,

@@ -46,10 +46,10 @@ pub struct FormatFileWriterBuilder {
 }
 
 impl FormatFileWriterBuilder {
-    /// Creates a new [`FormatFileWriterBuilder`] using the default [`FormatModelRegistry`].
+    /// Creates a writer builder with an empty registry. Set the table's registry with [`Self::with_registry`].
     pub fn new(format: DataFileFormat, schema: SchemaRef) -> Self {
         Self {
-            registry: FormatModelRegistry::default_registry().clone(),
+            registry: FormatModelRegistry::new(),
             format,
             schema,
             engine_schema: None,

@@ -19,7 +19,7 @@
 
 mod format;
 pub use format::{
-    FIELD_ID_META_KEY, assign_field_ids, cast_batch_to_engine_projection,
+    ArrowBatchReader, FIELD_ID_META_KEY, assign_field_ids, cast_batch_to_engine_projection,
     coerce_batch_to_arrow_schema,
 };
 mod schema;

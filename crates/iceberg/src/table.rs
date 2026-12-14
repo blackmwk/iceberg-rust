@@ -202,8 +202,7 @@ impl TableBuilder {
             object_cache,
             runtime,
             encryption_manager,
-            format_model_registry: format_model_registry
-                .unwrap_or_else(|| FormatModelRegistry::default_registry().clone()),
+            format_model_registry: format_model_registry.unwrap_or_default(),
         })
     }
 }

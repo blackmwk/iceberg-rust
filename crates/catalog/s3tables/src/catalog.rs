@@ -28,6 +28,7 @@ use aws_sdk_s3tables::operation::list_tables::ListTablesOutput;
 use aws_sdk_s3tables::operation::update_table_metadata_location::UpdateTableMetadataLocationError;
 use aws_sdk_s3tables::types::OpenTableFormat;
 use iceberg::encryption::kms::{KeyManagementClient, KmsClientFactory};
+use iceberg::formats::FormatModelRegistry;
 use iceberg::io::{FileIO, FileIOBuilder, StorageFactory};
 use iceberg::spec::{TableMetadata, TableMetadataBuilder};
 use iceberg::table::Table;
@@ -53,6 +54,7 @@ pub struct S3TablesCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
+    format_model_registry: FormatModelRegistry,
 }
 
 /// Builder methods for [`S3TablesCatalog`].
@@ -114,8 +116,13 @@ impl CatalogBuilder for S3TablesCatalogBuilder {
         self
     }
 
+    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = registry;
+        self
+    }
+
     fn load(
-        self,
+        mut self,
         name: impl Into<String>,
         props: HashMap<String, String>,
     ) -> impl Future<Output = Result<Self::C>> + Send {
@@ -129,28 +136,9 @@ impl CatalogBuilder for S3TablesCatalogBuilder {
                 ));
             }
 
-            let mut merged_props = self.props;
-            merged_props.extend(props);
-            let catalog_properties = S3TablesCatalogProperties::from_properties(&merged_props)?;
-
-            let runtime = match self.runtime {
-                Some(rt) => rt,
-                None => Runtime::try_current()?,
-            };
-            let kms_client = match self.kms_client_factory {
-                Some(factory) => Some(factory.create_kms_client(&merged_props).await?),
-                None => None,
-            };
-            S3TablesCatalog::new(
-                catalog_name,
-                catalog_properties,
-                merged_props,
-                self.client,
-                self.storage_factory,
-                runtime,
-                kms_client,
-            )
-            .await
+            self.props.extend(props);
+            let catalog_properties = S3TablesCatalogProperties::from_properties(&self.props)?;
+            S3TablesCatalog::new(catalog_name, catalog_properties, self).await
         }
     }
 }
@@ -185,6 +173,7 @@ pub struct S3TablesCatalog {
     s3tables_client: aws_sdk_s3tables::Client,
     file_io: FileIO,
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
     kms_client: Option<Arc<dyn KeyManagementClient>>,
 }
 
@@ -202,26 +191,33 @@ impl S3TablesCatalog {
     async fn new(
         name: String,
         properties: S3TablesCatalogProperties,
-        props: HashMap<String, String>,
-        client: Option<aws_sdk_s3tables::Client>,
-        storage_factory: Option<Arc<dyn StorageFactory>>,
-        runtime: Runtime,
-        kms_client: Option<Arc<dyn KeyManagementClient>>,
+        builder: S3TablesCatalogBuilder,
     ) -> Result<Self> {
-        let s3tables_client = if let Some(client) = client {
+        let runtime = match builder.runtime {
+            Some(rt) => rt,
+            None => Runtime::try_current()?,
+        };
+        let kms_client = match builder.kms_client_factory {
+            Some(factory) => Some(factory.create_kms_client(&builder.props).await?),
+            None => None,
+        };
+        let s3tables_client = if let Some(client) = builder.client {
             client
         } else {
-            let aws_config = create_sdk_config(&props, properties.endpoint_url.clone()).await;
+            let aws_config =
+                create_sdk_config(&builder.props, properties.endpoint_url.clone()).await;
             aws_sdk_s3tables::Client::new(&aws_config)
         };
 
         // Use provided factory or default to OpenDalStorageFactory::S3
-        let factory = storage_factory.unwrap_or_else(|| {
+        let factory = builder.storage_factory.unwrap_or_else(|| {
             Arc::new(OpenDalStorageFactory::S3 {
                 customized_credential_load: None,
             })
         });
-        let file_io = FileIOBuilder::new(factory).with_props(props).build();
+        let file_io = FileIOBuilder::new(factory)
+            .with_props(builder.props)
+            .build();
 
         Ok(Self {
             name,
@@ -229,6 +225,7 @@ impl S3TablesCatalog {
             s3tables_client,
             file_io,
             runtime,
+            format_model_registry: builder.format_model_registry,
             kms_client,
         })
     }
@@ -278,7 +275,8 @@ impl S3TablesCatalog {
             .metadata(metadata)
             .metadata_location(metadata_location)
             .file_io(self.file_io.clone())
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -580,7 +578,8 @@ impl Catalog for S3TablesCatalog {
             .metadata_location(metadata_location_str)
             .metadata(metadata)
             .file_io(self.file_io.clone())
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -916,11 +915,7 @@ mod tests {
             S3TablesCatalog::new(
                 "s3tables".to_string(),
                 properties,
-                HashMap::new(),
-                None,
-                None,
-                Runtime::current(),
-                None,
+                S3TablesCatalogBuilder::default(),
             )
             .await?,
         ))

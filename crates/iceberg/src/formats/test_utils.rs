@@ -15,9 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use futures::Stream;
+
 use super::{
-    FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder, ReaderBuilderContext,
-    WriterBuilderContext,
+    FileAppender, FileReader, FileReaderBuilder, FormatModel, FormatWriteBuilder,
+    ReaderBuilderContext, WriterBuilderContext,
 };
 use crate::io::OutputFile;
 use crate::spec::{DataContentType, DataFileFormat, Struct};
@@ -25,31 +30,56 @@ use crate::spec::{DataContentType, DataFileFormat, Struct};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CustomRow(pub(super) i64);
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct CustomEngineSchema;
 
 #[derive(Debug)]
 pub(super) struct CustomFormatModel;
 
-pub(super) struct CustomReadBuilder;
+pub(super) struct CustomReader {
+    schema: CustomEngineSchema,
+    rows: std::vec::IntoIter<CustomRow>,
+}
 
-impl FormatReadBuilder for CustomReadBuilder {
+impl Stream for CustomReader {
+    type Item = crate::Result<CustomRow>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.rows.next().map(Ok))
+    }
+}
+
+impl FileReader for CustomReader {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
-    type Reader = futures::stream::Iter<std::vec::IntoIter<crate::Result<CustomRow>>>;
+
+    fn schema(&self) -> &Self::Schema {
+        &self.schema
+    }
+}
+
+pub(super) struct CustomReadBuilder;
+
+impl FileReaderBuilder for CustomReadBuilder {
+    type Data = CustomRow;
+    type Schema = CustomEngineSchema;
+    type Reader = CustomReader;
 
     async fn build(
         &self,
         context: ReaderBuilderContext<Self::Schema>,
     ) -> crate::Result<Self::Reader> {
-        let bytes = context.input_file().read().await?;
+        let bytes = context.input_file.read().await?;
         let text = std::str::from_utf8(&bytes).unwrap();
         let rows: Vec<_> = text
             .lines()
             .filter(|l| !l.is_empty())
-            .map(|l| Ok(CustomRow(l.parse::<i64>().unwrap())))
+            .map(|l| CustomRow(l.parse::<i64>().unwrap()))
             .collect();
-        Ok(futures::stream::iter(rows))
+        Ok(CustomReader {
+            schema: context.engine_projection.unwrap_or(CustomEngineSchema),
+            rows: rows.into_iter(),
+        })
     }
 }
 

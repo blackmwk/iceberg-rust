@@ -20,14 +20,12 @@
 //! Register [`AvroFormatModel`] with a table's format registry.
 //!
 //! ```
-//! use std::sync::Arc;
-//!
 //! use iceberg::formats::FormatModelRegistry;
 //! use iceberg::table::Table;
 //! use iceberg_format_avro::AvroFormatModel;
 //!
 //! let registry = FormatModelRegistry::new();
-//! registry.register(Arc::new(AvroFormatModel))?;
+//! registry.register(AvroFormatModel)?;
 //! let table_builder = Table::builder().format_model_registry(registry);
 //! # Ok::<(), iceberg::Error>(())
 //! ```
@@ -52,14 +50,14 @@ use arrow_schema::{
 };
 use bytes::Bytes;
 use iceberg::arrow::{
-    DEFAULT_MAP_FIELD_NAME, FIELD_ID_META_KEY, RecordBatchTransformer, assign_field_ids,
-    cast_batch_to_engine_projection, coerce_batch_to_arrow_schema, schema_to_arrow_schema,
+    ArrowBatchReader, DEFAULT_MAP_FIELD_NAME, FIELD_ID_META_KEY, RecordBatchTransformer,
+    assign_field_ids, coerce_batch_to_arrow_schema, schema_to_arrow_schema,
 };
 use iceberg::avro::schema_to_avro_schema;
 use iceberg::encryption::{EncryptedInputFile, EncryptedOutputFile, StandardKeyMetadata};
 use iceberg::formats::{
-    BoxBatchStream, FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder,
-    ReaderBuilderContext, WriterBuilderContext, ensure_output_writable,
+    FileAppender, FileReaderBuilder, FormatModel, FormatWriteBuilder, ReaderBuilderContext,
+    WriterBuilderContext, ensure_output_writable,
 };
 use iceberg::io::OutputFile;
 use iceberg::metadata_columns::{
@@ -115,36 +113,33 @@ impl FormatModel for AvroFormatModel {
 /// Opens Avro files as Arrow record batch streams.
 pub struct AvroReadBuilder;
 
-impl FormatReadBuilder for AvroReadBuilder {
+impl FileReaderBuilder for AvroReadBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type Reader = BoxBatchStream<RecordBatch>;
+    type Reader = ArrowBatchReader;
 
-    async fn build(&self, mut context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
-        let key_metadata = context
-            .key_metadata()
-            .map(StandardKeyMetadata::decode)
+    async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
+        let ReaderBuilderContext {
+            input_file,
+            projected_schema,
+            engine_projection,
+            name_mapping,
+            split,
+            batch_size,
+            id_to_constant,
+            key_metadata,
+            ..
+        } = context;
+        let key_metadata = key_metadata
+            .map(|metadata| StandardKeyMetadata::decode(metadata.as_bytes()))
             .transpose()?;
-        let projected_schema = context.projected_schema().cloned();
-        let engine_projection = context.take_engine_projection();
-        let name_mapping = context.name_mapping().cloned();
-        let split = context.split();
-        let batch_size = context.batch_size();
-        let (mut transformer, project_pos) = if let Some(proj) = &projected_schema {
-            let project_pos = proj.field_by_id(RESERVED_FIELD_ID_POS).is_some();
-            (
-                Some(RecordBatchTransformer::for_projection(
-                    proj.clone(),
-                    context.id_to_constant(),
-                )?),
-                project_pos,
-            )
-        } else {
-            (None, false)
-        };
-
-        let input_file = context.into_input_file();
-
+        let project_pos = projected_schema
+            .as_ref()
+            .is_some_and(|schema| schema.field_by_id(RESERVED_FIELD_ID_POS).is_some());
+        let transformer = projected_schema
+            .as_ref()
+            .map(|schema| RecordBatchTransformer::for_projection(schema.clone(), &id_to_constant))
+            .transpose()?;
         let raw_bytes = match key_metadata {
             Some(km) => EncryptedInputFile::new(input_file, km).read().await?,
             None => input_file.read().await?,
@@ -161,7 +156,7 @@ impl FormatReadBuilder for AvroReadBuilder {
         if let Some(bs) = batch_size {
             reader_builder = reader_builder.with_batch_size(bs);
         }
-        let mut reader = reader_builder.build(Cursor::new(ocf_bytes)).map_err(|e| {
+        let reader = reader_builder.build(Cursor::new(ocf_bytes)).map_err(|e| {
             Error::new(ErrorKind::DataInvalid, "Failed to open Avro OCF reader").with_source(e)
         })?;
 
@@ -177,42 +172,31 @@ impl FormatReadBuilder for AvroReadBuilder {
 
         let has_field_ids = avro_json_has_field_ids(&avro_schema);
 
-        let stream = futures::stream::iter(std::iter::from_fn(move || {
-            let next_item = reader.next()?;
-            let result = (|| -> Result<RecordBatch> {
-                let raw_batch = next_item.map_err(|e| {
-                    Error::new(ErrorKind::DataInvalid, "Failed to decode Avro batch").with_source(e)
-                })?;
-                let num_rows = raw_batch.num_rows();
-                let batch_start_pos = current_row_pos;
-                current_row_pos += num_rows as i64;
-
-                let mut hydrated = rehydrate_avro_batch(
-                    raw_batch,
-                    &avro_schema,
-                    has_field_ids,
-                    name_mapping.as_deref(),
-                    projected_schema.as_deref(),
-                )?;
-
-                if project_pos {
-                    hydrated = append_pos_column(hydrated, batch_start_pos)?;
-                }
-
-                let transformed = match &mut transformer {
-                    Some(t) => t.process_record_batch(hydrated)?,
-                    None => hydrated,
-                };
-
-                match &engine_projection {
-                    Some(ep) => cast_batch_to_engine_projection(transformed, ep),
-                    None => Ok(transformed),
-                }
-            })();
-            Some(result)
+        let hydrate = move |batch, start_pos| {
+            let batch = rehydrate_avro_batch(
+                batch,
+                &avro_schema,
+                has_field_ids,
+                name_mapping.as_deref(),
+                projected_schema.as_deref(),
+            )?;
+            if project_pos {
+                append_pos_column(batch, start_pos)
+            } else {
+                Ok(batch)
+            }
+        };
+        // Apply the same field IDs and logical types even when no data blocks are read.
+        let source_schema = hydrate(RecordBatch::new_empty(reader.schema()), 0)?.schema();
+        let stream = futures::stream::iter(reader.map(move |batch| {
+            let batch = batch.map_err(|e| {
+                Error::new(ErrorKind::DataInvalid, "Failed to decode Avro batch").with_source(e)
+            })?;
+            let batch_start_pos = current_row_pos;
+            current_row_pos += batch.num_rows() as i64;
+            hydrate(batch, batch_start_pos)
         }));
-
-        Ok(Box::pin(stream))
+        ArrowBatchReader::try_new(source_schema, stream, transformer, engine_projection)
     }
 }
 
