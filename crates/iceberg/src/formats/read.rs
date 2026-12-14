@@ -19,11 +19,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use futures::{Future, Stream};
+use futures::{Future, Stream, StreamExt};
 use typed_builder::TypedBuilder;
 
-use super::dynamic::DynFormatReadBuilder;
 use crate::Result;
 use crate::expr::BoundPredicate;
 use crate::io::InputFile;
@@ -165,6 +165,32 @@ pub trait FormatReadBuilder: Send + Sync + 'static {
         &self,
         context: ReaderBuilderContext<Self::Schema>,
     ) -> impl Future<Output = Result<Self::Reader>> + Send;
+}
+
+/// A [`FormatReadBuilder`] with its concrete stream type erased.
+pub trait DynFormatReadBuilder: Send + Sync + 'static {
+    /// In-memory record or batch type.
+    type Data: Send + 'static;
+    /// Engine schema for the in-memory data.
+    type Schema: Send + Sync + 'static;
+
+    /// Opens a stream for this input file.
+    fn build(
+        &self,
+        context: ReaderBuilderContext<Self::Schema>,
+    ) -> BoxFuture<'_, Result<BoxBatchStream<Self::Data>>>;
+}
+
+impl<B: FormatReadBuilder> DynFormatReadBuilder for B {
+    type Data = B::Data;
+    type Schema = B::Schema;
+
+    fn build(
+        &self,
+        context: ReaderBuilderContext<B::Schema>,
+    ) -> BoxFuture<'_, Result<BoxBatchStream<B::Data>>> {
+        Box::pin(async move { Ok(FormatReadBuilder::build(self, context).await?.boxed()) })
+    }
 }
 
 /// Fluent builder for reading an [`InputFile`](crate::io::InputFile) into `D`.

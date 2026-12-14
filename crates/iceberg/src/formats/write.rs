@@ -20,9 +20,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use futures::Future;
+use futures::future::BoxFuture;
 use typed_builder::TypedBuilder;
 
-use super::dynamic::{DynFileAppender, DynFormatWriteBuilder};
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::io::OutputFile;
@@ -90,6 +90,41 @@ pub trait FileAppender: Send + 'static {
 
     /// Flushes and closes the file, returning its physical metadata and statistics.
     fn close(self) -> impl Future<Output = Result<DataFileBuilder>> + Send;
+}
+
+/// A [`FileAppender`] that accepts records or batches of its associated data type.
+pub trait DynFileAppender: Send + 'static {
+    /// In-memory record or batch type.
+    type Data: Send + 'static;
+
+    /// Appends a record or batch to the open file.
+    fn write<'a>(&'a mut self, data: &'a Self::Data) -> BoxFuture<'a, Result<()>>;
+    /// Number of rows written to this file so far.
+    fn current_row_num(&self) -> usize;
+    /// Bytes buffered or flushed for this file so far.
+    fn current_written_size(&self) -> usize;
+    /// Finalizes the file and returns its physical metadata and statistics.
+    fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>>;
+}
+
+impl<W: FileAppender> DynFileAppender for W {
+    type Data = W::Data;
+
+    fn write<'a>(&'a mut self, data: &'a W::Data) -> BoxFuture<'a, Result<()>> {
+        Box::pin(FileAppender::write(self, data))
+    }
+
+    fn current_row_num(&self) -> usize {
+        FileAppender::current_row_num(self)
+    }
+
+    fn current_written_size(&self) -> usize {
+        FileAppender::current_written_size(self)
+    }
+
+    fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>> {
+        Box::pin(FileAppender::close(*self))
+    }
 }
 
 /// Output file and options for one write.
@@ -215,6 +250,35 @@ pub trait FormatWriteBuilder: Send + Sync + 'static {
         &self,
         context: WriterBuilderContext<Self::Schema>,
     ) -> impl Future<Output = Result<Self::Writer>> + Send;
+}
+
+/// A [`FormatWriteBuilder`] with its concrete appender type erased.
+pub trait DynFormatWriteBuilder: Send + Sync + 'static {
+    /// In-memory record or batch type.
+    type Data: Send + 'static;
+    /// Engine schema for the in-memory data.
+    type Schema: Send + Sync + 'static;
+
+    /// Opens an appender for this output file.
+    fn build(
+        &self,
+        context: WriterBuilderContext<Self::Schema>,
+    ) -> BoxFuture<'_, Result<Box<dyn DynFileAppender<Data = Self::Data>>>>;
+}
+
+impl<B: FormatWriteBuilder> DynFormatWriteBuilder for B {
+    type Data = B::Data;
+    type Schema = B::Schema;
+
+    fn build(
+        &self,
+        context: WriterBuilderContext<B::Schema>,
+    ) -> BoxFuture<'_, Result<Box<dyn DynFileAppender<Data = B::Data>>>> {
+        Box::pin(async move {
+            let writer = FormatWriteBuilder::build(self, context).await?;
+            Ok(Box::new(writer) as Box<dyn DynFileAppender<Data = B::Data>>)
+        })
+    }
 }
 
 /// Fluent builder for creating a format-specific [`FileAppender`].
@@ -991,5 +1055,23 @@ impl<D: Send + 'static> PositionDeleteWriter<D> {
         };
         data_file.referenced_data_file = referenced;
         Ok(data_file)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WriterBuilderContext;
+    use crate::io::FileIO;
+
+    #[test]
+    fn output_file_requires_a_key_for_an_aad_prefix() -> crate::Result<()> {
+        let io = FileIO::new_with_memory();
+        let context = WriterBuilderContext::<()>::builder()
+            .with_output_file(io.new_output("memory:///encrypted.orc")?)
+            .with_aad_prefix(b"prefix".as_slice())
+            .build();
+        let err = context.into_output_file_with_key_metadata().unwrap_err();
+        assert_eq!(err.kind(), crate::ErrorKind::DataInvalid);
+        Ok(())
     }
 }

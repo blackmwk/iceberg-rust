@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use super::dynamic::DynFormatModel;
+use super::model::DynFormatModel;
 use super::{
     DataWriteBuilder, EqualityDeleteWriteBuilder, ModelWriteBuilder, PositionDeleteWriteBuilder,
     ReadBuilder,
@@ -254,5 +254,90 @@ impl FormatModelRegistry {
         Ok(PositionDeleteWriteBuilder::new(
             self.write_builder::<D, S>(format, output_file)?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use futures::TryStreamExt;
+
+    use super::FormatModelRegistry;
+    use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
+    use crate::io::FileIO;
+    use crate::spec::{DataFileFormat, PartitionSpec, Schema};
+
+    #[tokio::test]
+    async fn registry_registers_custom_non_arrow_model_and_isolates_instances() {
+        let isolated = FormatModelRegistry::new();
+        assert!(
+            isolated
+                .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
+                .is_err()
+        );
+
+        isolated.register(Arc::new(CustomFormatModel)).unwrap();
+        assert_eq!(
+            isolated
+                .model::<(), CustomEngineSchema>(DataFileFormat::Orc)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::FeatureUnsupported,
+        );
+        assert_eq!(
+            isolated
+                .model::<CustomRow, ()>(DataFileFormat::Orc)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::DataInvalid,
+        );
+        assert!(
+            FormatModelRegistry::default_registry()
+                .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
+                .is_err()
+        );
+
+        let file_io = FileIO::new_with_memory();
+        let path = "memory:///custom/data.orc";
+        let schema = Arc::new(Schema::builder().build().unwrap());
+        let spec = PartitionSpec::builder(schema.clone())
+            .with_spec_id(3)
+            .build()
+            .unwrap();
+        let mut writer = isolated
+            .data_write_builder::<CustomRow, CustomEngineSchema>(
+                DataFileFormat::Orc,
+                file_io.new_output(path).unwrap(),
+            )
+            .unwrap()
+            .schema(schema.clone())
+            .spec(spec)
+            .engine_schema(CustomEngineSchema)
+            .build()
+            .await
+            .unwrap();
+        writer.write(&CustomRow(10)).await.unwrap();
+        writer.write(&CustomRow(25)).await.unwrap();
+        let df = writer.close().await.unwrap();
+        assert_eq!(df.file_format(), DataFileFormat::Orc);
+        assert_eq!(df.record_count(), 2);
+        assert_eq!(df.partition_spec_id, 3);
+
+        let rows: Vec<CustomRow> = isolated
+            .read_builder::<CustomRow, CustomEngineSchema>(
+                DataFileFormat::Orc,
+                file_io.new_input(path).unwrap(),
+            )
+            .unwrap()
+            .project(schema)
+            .engine_projection(CustomEngineSchema)
+            .build()
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![CustomRow(10), CustomRow(25)]);
     }
 }

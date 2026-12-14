@@ -1,0 +1,132 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::{
+    FileAppender, FormatModel, FormatReadBuilder, FormatWriteBuilder, ReaderBuilderContext,
+    WriterBuilderContext,
+};
+use crate::io::OutputFile;
+use crate::spec::{DataContentType, DataFileFormat, Struct};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CustomRow(pub(super) i64);
+
+#[derive(Debug)]
+pub(super) struct CustomEngineSchema;
+
+#[derive(Debug)]
+pub(super) struct CustomFormatModel;
+
+pub(super) struct CustomReadBuilder;
+
+impl FormatReadBuilder for CustomReadBuilder {
+    type Data = CustomRow;
+    type Schema = CustomEngineSchema;
+    type Reader = futures::stream::Iter<std::vec::IntoIter<crate::Result<CustomRow>>>;
+
+    async fn build(
+        &self,
+        context: ReaderBuilderContext<Self::Schema>,
+    ) -> crate::Result<Self::Reader> {
+        let bytes = context.input_file().read().await?;
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let rows: Vec<_> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| Ok(CustomRow(l.parse::<i64>().unwrap())))
+            .collect();
+        Ok(futures::stream::iter(rows))
+    }
+}
+
+pub(super) struct CustomWriteBuilder;
+
+pub(super) struct CustomAppender {
+    output_file: OutputFile,
+    rows: Vec<i64>,
+}
+
+impl FileAppender for CustomAppender {
+    type Data = CustomRow;
+
+    async fn write(&mut self, data: &CustomRow) -> crate::Result<()> {
+        self.rows.push(data.0);
+        Ok(())
+    }
+
+    fn current_row_num(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn current_written_size(&self) -> usize {
+        self.rows.len() * 8
+    }
+
+    async fn close(self) -> crate::Result<crate::spec::DataFileBuilder> {
+        let payload = self
+            .rows
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let len = payload.len() as u64;
+        let location = self.output_file.location().to_string();
+        self.output_file.write(payload.into()).await?;
+        let mut b = crate::spec::DataFileBuilder::default();
+        b.content(DataContentType::Data)
+            .file_path(location)
+            .file_format(DataFileFormat::Orc)
+            .partition(Struct::empty())
+            .record_count(self.rows.len() as u64)
+            .file_size_in_bytes(len);
+        Ok(b)
+    }
+}
+
+impl FormatWriteBuilder for CustomWriteBuilder {
+    type Data = CustomRow;
+    type Schema = CustomEngineSchema;
+    type Writer = CustomAppender;
+
+    async fn build(
+        &self,
+        context: WriterBuilderContext<Self::Schema>,
+    ) -> crate::Result<Self::Writer> {
+        Ok(CustomAppender {
+            output_file: context.into_output_file(),
+            rows: Vec::new(),
+        })
+    }
+}
+
+impl FormatModel for CustomFormatModel {
+    type Data = CustomRow;
+    type Schema = CustomEngineSchema;
+    type ReaderBuilder = CustomReadBuilder;
+    type WriterBuilder = CustomWriteBuilder;
+
+    fn format(&self) -> DataFileFormat {
+        DataFileFormat::Orc
+    }
+
+    fn read_builder(&self) -> Self::ReaderBuilder {
+        CustomReadBuilder
+    }
+    fn write_builder(&self) -> Self::WriterBuilder {
+        CustomWriteBuilder
+    }
+}

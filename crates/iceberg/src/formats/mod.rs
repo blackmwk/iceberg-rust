@@ -22,14 +22,19 @@
 //! [`WriterBuilderContext`]. A [`FormatModelRegistry`] exposes the same implementations
 //! through the shared, object-safe traits in [`dynamic`].
 
-pub mod dynamic;
 mod model;
 mod read;
 mod registry;
+#[cfg(test)]
+mod test_utils;
 mod write;
 
-#[cfg(test)]
-mod tests;
+/// Object-safe adapters for sharing format models and builders through [`Arc`](std::sync::Arc).
+pub mod dynamic {
+    pub use super::model::DynFormatModel;
+    pub use super::read::DynFormatReadBuilder;
+    pub use super::write::{DynFileAppender, DynFormatWriteBuilder};
+}
 
 pub use model::FormatModel;
 pub use read::{BoxBatchStream, FileReader, FormatReadBuilder, ReadBuilder, ReaderBuilderContext};
