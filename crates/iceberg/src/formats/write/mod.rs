@@ -1,0 +1,350 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+mod data;
+mod equality_delete;
+mod position_delete;
+
+use std::collections::HashMap;
+use std::fmt;
+
+pub use data::{DataWriteBuilder, DataWriter};
+pub use equality_delete::{EqualityDeleteWriteBuilder, EqualityDeleteWriter};
+use futures::Future;
+use futures::future::BoxFuture;
+pub use position_delete::{PositionDeleteWriteBuilder, PositionDeleteWriter};
+
+use super::model::DynFormatModelRef;
+use crate::encryption::{SecureKey, StandardKeyMetadata};
+use crate::error::invalid_data;
+use crate::io::OutputFile;
+use crate::spec::{
+    DEFAULT_PARTITION_SPEC_ID, DataContentType, DataFileBuilder, PartitionSpec, SchemaRef,
+    SortOrder, Struct,
+};
+use crate::{Error, ErrorKind, Result};
+
+/// Resolves the encryption key and AAD prefix for a single output file.
+pub fn resolve_encryption_key_metadata(
+    key_metadata: Option<StandardKeyMetadata>,
+    encryption_key: Option<SecureKey>,
+    aad_prefix: Option<Box<[u8]>>,
+) -> Result<Option<StandardKeyMetadata>> {
+    match (key_metadata, encryption_key, aad_prefix) {
+        (None, None, None) => Ok(None),
+        (None, None, Some(_)) => Err(invalid_data!(
+            "AAD prefix cannot be set without a file encryption key or key metadata"
+        )),
+        (Some(km), None, None) => Ok(Some(km)),
+        (Some(km), None, Some(aad)) => Ok(Some(km.with_aad_prefix(&aad))),
+        (existing, Some(key), aad) => {
+            let mut km = StandardKeyMetadata::from(key);
+            if let Some(aad) = aad {
+                km = km.with_aad_prefix(&aad);
+            } else if let Some(prev) = existing.as_ref().and_then(|m| m.aad_prefix()) {
+                km = km.with_aad_prefix(prev);
+            }
+            Ok(Some(km))
+        }
+    }
+}
+
+/// Checks that the output location can be used with the requested overwrite policy.
+pub async fn ensure_output_writable(output_file: &OutputFile, overwrite: bool) -> Result<()> {
+    if !overwrite && output_file.exists().await? {
+        return Err(Error::new(
+            ErrorKind::PreconditionFailed,
+            format!(
+                "Already exists, cannot overwrite: {}",
+                output_file.location()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Writes records or batches to one physical file.
+pub trait FileAppender: Send + 'static {
+    /// In-memory record or batch accepted by this appender.
+    type Data: Send + 'static;
+
+    /// Appends a batch or record to the open file.
+    fn write(&mut self, data: &Self::Data) -> impl Future<Output = Result<()>> + Send;
+
+    /// Number of rows written to this file so far.
+    fn current_row_num(&self) -> usize;
+
+    /// Bytes buffered or flushed for this file so far.
+    fn current_written_size(&self) -> usize;
+
+    /// Flushes and closes the file, returning its physical metadata and statistics.
+    fn close(self) -> impl Future<Output = Result<DataFileBuilder>> + Send;
+}
+
+/// A [`FileAppender`] that accepts records or batches of its associated data type.
+pub trait DynFileAppender: Send + 'static {
+    /// In-memory record or batch type.
+    type Data: Send + 'static;
+
+    /// Appends a record or batch to the open file.
+    fn write<'a>(&'a mut self, data: &'a Self::Data) -> BoxFuture<'a, Result<()>>;
+    /// Number of rows written to this file so far.
+    fn current_row_num(&self) -> usize;
+    /// Bytes buffered or flushed for this file so far.
+    fn current_written_size(&self) -> usize;
+    /// Finalizes the file and returns its physical metadata and statistics.
+    fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>>;
+}
+
+impl<W: FileAppender> DynFileAppender for W {
+    type Data = W::Data;
+
+    fn write<'a>(&'a mut self, data: &'a W::Data) -> BoxFuture<'a, Result<()>> {
+        Box::pin(FileAppender::write(self, data))
+    }
+
+    fn current_row_num(&self) -> usize {
+        FileAppender::current_row_num(self)
+    }
+
+    fn current_written_size(&self) -> usize {
+        FileAppender::current_written_size(self)
+    }
+
+    fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>> {
+        Box::pin(FileAppender::close(*self))
+    }
+}
+
+/// Output file and options for one write.
+#[non_exhaustive]
+pub struct WriterBuilderContext<S> {
+    /// File to write.
+    pub output_file: OutputFile,
+    /// Iceberg schema of the file.
+    pub schema: Option<SchemaRef>,
+    /// Engine schema accepted by the writer.
+    pub engine_schema: Option<S>,
+    /// Iceberg content type to record in the file metadata.
+    pub content: DataContentType,
+    /// Format-specific writer properties.
+    pub properties: HashMap<String, String>,
+    /// Key-value entries for the file header or footer.
+    pub metadata: HashMap<String, String>,
+    /// Whether the target file may be overwritten.
+    pub overwrite: bool,
+    /// Key metadata for encrypting the file.
+    pub key_metadata: Option<StandardKeyMetadata>,
+    /// Data encryption key for the file.
+    pub encryption_key: Option<SecureKey>,
+    /// Additional authenticated data prefix for encryption.
+    pub aad_prefix: Option<Box<[u8]>>,
+}
+
+impl<S> WriterBuilderContext<S> {
+    /// Creates a context for writing a new data file with default options.
+    pub fn new(output_file: OutputFile) -> Self {
+        Self {
+            output_file,
+            schema: None,
+            engine_schema: None,
+            content: DataContentType::Data,
+            properties: HashMap::new(),
+            metadata: HashMap::new(),
+            overwrite: false,
+            key_metadata: None,
+            encryption_key: None,
+            aad_prefix: None,
+        }
+    }
+}
+
+/// Opens a typed file appender for one output file.
+pub trait FormatWriteBuilder: Send + Sync + 'static {
+    /// In-memory record or batch type.
+    type Data: Send + 'static;
+    /// Engine schema for the in-memory data.
+    type Schema: Send + Sync + 'static;
+    /// File appender returned by this builder.
+    type Writer: FileAppender<Data = Self::Data>;
+
+    /// Opens the output file using the supplied options.
+    fn build(
+        &self,
+        context: WriterBuilderContext<Self::Schema>,
+    ) -> impl Future<Output = Result<Self::Writer>> + Send;
+}
+
+/// Fluent builder for creating a format-specific [`FileAppender`].
+pub struct ModelWriteBuilder<D, S = ()> {
+    model: DynFormatModelRef<D, S>,
+    context: WriterBuilderContext<S>,
+}
+
+impl<D, S> fmt::Debug for ModelWriteBuilder<D, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelWriteBuilder").finish_non_exhaustive()
+    }
+}
+
+impl<D, S> ModelWriteBuilder<D, S>
+where
+    D: Send + 'static,
+    S: Send + Sync + 'static,
+{
+    pub(crate) fn new(model: DynFormatModelRef<D, S>, output_file: OutputFile) -> Self {
+        Self {
+            model,
+            context: WriterBuilderContext::new(output_file),
+        }
+    }
+
+    /// Sets the Iceberg schema of the file to write.
+    pub fn schema(mut self, schema: SchemaRef) -> Self {
+        self.context.schema = Some(schema);
+        self
+    }
+
+    /// Sets the engine-specific schema representation accepted by the writer.
+    pub fn engine_schema(mut self, schema: S) -> Self {
+        self.context.engine_schema = Some(schema);
+        self
+    }
+
+    /// Sets the target Iceberg file content type.
+    pub fn content(mut self, content: DataContentType) -> Self {
+        self.context.content = content;
+        self
+    }
+
+    /// Sets a writer configuration property; unknown keys are ignored.
+    pub fn set(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.context.properties.insert(key.into(), value.into());
+        self
+    }
+
+    /// Sets multiple writer configuration properties; unknown keys are ignored.
+    pub fn set_all<I, K, V>(mut self, properties: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        for (key, value) in properties {
+            self.context.properties.insert(key.into(), value.into());
+        }
+        self
+    }
+
+    /// Sets a key-value entry in the created file's metadata.
+    pub fn meta(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.context.metadata.insert(key.into(), value.into());
+        self
+    }
+
+    /// Sets multiple key-value entries in the created file's metadata.
+    pub fn meta_all<I, K, V>(mut self, properties: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        for (key, value) in properties {
+            self.context.metadata.insert(key.into(), value.into());
+        }
+        self
+    }
+
+    /// Allows overwriting the target file if it already exists.
+    pub fn overwrite(mut self) -> Self {
+        self.context.overwrite = true;
+        self
+    }
+
+    /// Sets [`StandardKeyMetadata`] for encrypting the file.
+    pub fn key_metadata(mut self, key_metadata: StandardKeyMetadata) -> Self {
+        self.context.key_metadata = Some(key_metadata);
+        self
+    }
+
+    /// Sets the Data Encryption Key used to encrypt the file.
+    pub fn with_file_encryption_key(mut self, encryption_key: SecureKey) -> Self {
+        self.context.encryption_key = Some(encryption_key);
+        self
+    }
+
+    /// Sets the AAD prefix used when encrypting the file.
+    pub fn with_aad_prefix(mut self, aad_prefix: impl Into<Box<[u8]>>) -> Self {
+        self.context.aad_prefix = Some(aad_prefix.into());
+        self
+    }
+
+    /// Validates configuration and opens a [`FileAppender`].
+    pub async fn build(self) -> Result<Box<dyn DynFileAppender<Data = D>>> {
+        self.model.open_writer(self.context).await
+    }
+}
+
+struct ContentMetadata {
+    spec_id: i32,
+    partition: Struct,
+    sort_order_id: Option<i32>,
+}
+
+fn resolve_partition_metadata(
+    spec: Option<PartitionSpec>,
+    partition: Option<Struct>,
+    sort_order: Option<SortOrder>,
+) -> Result<ContentMetadata> {
+    let (spec_id, partition) = match (spec, partition) {
+        (None, None) => (DEFAULT_PARTITION_SPEC_ID, Struct::empty()),
+        (None, Some(part)) if part.fields().is_empty() => (DEFAULT_PARTITION_SPEC_ID, part),
+        (None, Some(_)) => {
+            return Err(invalid_data!(
+                "Partition values provided without a partition spec"
+            ));
+        }
+        (Some(spec), None) if spec.is_unpartitioned() => (spec.spec_id(), Struct::empty()),
+        (Some(spec), None) => {
+            return Err(invalid_data!(
+                "Partition values are required for partitioned spec {}",
+                spec.spec_id()
+            ));
+        }
+        (Some(spec), Some(part)) => {
+            if part.fields().len() != spec.fields().len() {
+                return Err(invalid_data!(
+                    "Partition tuple length {} does not match spec {} field count {}",
+                    part.fields().len(),
+                    spec.spec_id(),
+                    spec.fields().len()
+                ));
+            }
+            (spec.spec_id(), part)
+        }
+    };
+
+    let sort_order_id = sort_order
+        .filter(|order| !order.is_unsorted())
+        .and_then(|order| i32::try_from(order.order_id).ok());
+
+    Ok(ContentMetadata {
+        spec_id,
+        partition,
+        sort_order_id,
+    })
+}

@@ -867,6 +867,22 @@ async fn writer_properties_and_custom_file_metadata_persist(
         .unwrap_err();
     assert_eq!(bad_err.kind(), ErrorKind::DataInvalid);
 
+    let bad_delete_codec = registry
+        .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            file_io.new_output(&path).unwrap(),
+        )
+        .unwrap()
+        .set(codec_key, codec_val)
+        .set(
+            format!("write.delete.{format}.compression-codec"),
+            "not_a_codec",
+        )
+        .build()
+        .await
+        .unwrap_err();
+    assert_eq!(bad_delete_codec.kind(), ErrorKind::DataInvalid);
+
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
@@ -908,6 +924,25 @@ async fn writer_properties_and_custom_file_metadata_persist(
             Some("snappy".to_string())
         );
     }
+}
+
+#[rstest]
+#[case::parquet(DataFileFormat::Parquet)]
+#[case::avro(DataFileFormat::Avro)]
+#[tokio::test]
+async fn data_writer_rejects_aad_prefix_without_key(#[case] format: DataFileFormat) {
+    let output = FileIO::new_with_memory()
+        .new_output(format!("memory:///enc/missing-key.{format}"))
+        .unwrap();
+    let err = format_registry()
+        .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, output)
+        .unwrap()
+        .schema(simple_schema())
+        .with_aad_prefix(b"prefix".as_slice())
+        .build()
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::DataInvalid);
 }
 
 #[rstest]

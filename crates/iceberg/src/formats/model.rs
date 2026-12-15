@@ -126,20 +126,16 @@ mod tests {
         let shared = registry.model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)?;
         for id in [10, 25] {
             let path = format!("memory:///typed-{id}");
-            let context = WriterBuilderContext::builder()
-                .with_output_file(io.new_output(&path)?)
-                .with_engine_schema(CustomEngineSchema)
-                .build();
+            let mut context = WriterBuilderContext::new(io.new_output(&path)?);
+            context.engine_schema = Some(CustomEngineSchema);
             assert_eq!(
-                (context.content(), context.overwrite()),
+                (context.content, context.overwrite),
                 (DataContentType::Data, false)
             );
             let mut appender: CustomAppender = writer.build(context).await?;
             appender.write(&CustomRow(id)).await?;
             appender.close().await?;
-            let context = ReaderBuilderContext::builder()
-                .with_input_file(io.new_input(&path)?)
-                .build();
+            let context = ReaderBuilderContext::new(io.new_input(&path)?);
             let stream = shared.open_reader(context).await?;
             assert_eq!(stream.schema(), &CustomEngineSchema);
             assert_eq!(stream.try_collect::<Vec<_>>().await?, [CustomRow(id)]);
@@ -150,15 +146,10 @@ mod tests {
                 .await?;
             appender.write(&CustomRow(id)).await?;
             appender.close().await?;
-            let context = ReaderBuilderContext::builder()
-                .with_input_file(io.new_input(&path)?)
-                .with_engine_projection(CustomEngineSchema)
-                .with_batch_size(1)
-                .build();
-            assert_eq!(
-                (context.batch_size, context.case_sensitive),
-                (Some(1), true)
-            );
+            let mut context = ReaderBuilderContext::new(io.new_input(&path)?);
+            assert_eq!((context.batch_size, context.case_sensitive), (None, true));
+            context.engine_projection = Some(CustomEngineSchema);
+            context.batch_size = Some(1);
             let stream: <CustomReadBuilder as FileReaderBuilder>::Reader =
                 reader.build(context).await?;
             assert_eq!(stream.schema(), &CustomEngineSchema);

@@ -966,25 +966,20 @@ pub iceberg::formats::ReaderBuilderContext::projected_schema: core::option::Opti
 pub iceberg::formats::ReaderBuilderContext::properties: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub iceberg::formats::ReaderBuilderContext::split: core::option::Option<(u64, u64)>
 impl<S> iceberg::formats::ReaderBuilderContext<S>
-pub fn iceberg::formats::ReaderBuilderContext<S>::builder() -> ReaderBuilderContextBuilder<S, ((), (), (), (), (), (), (), (), (), (), ())>
+pub fn iceberg::formats::ReaderBuilderContext<S>::new(input_file: iceberg::io::InputFile) -> Self
 #[non_exhaustive] pub struct iceberg::formats::WriterBuilderContext<S>
+pub iceberg::formats::WriterBuilderContext::aad_prefix: core::option::Option<alloc::boxed::Box<[u8]>>
+pub iceberg::formats::WriterBuilderContext::content: iceberg::spec::DataContentType
+pub iceberg::formats::WriterBuilderContext::encryption_key: core::option::Option<iceberg::encryption::SecureKey>
+pub iceberg::formats::WriterBuilderContext::engine_schema: core::option::Option<S>
+pub iceberg::formats::WriterBuilderContext::key_metadata: core::option::Option<iceberg::encryption::StandardKeyMetadata>
+pub iceberg::formats::WriterBuilderContext::metadata: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
+pub iceberg::formats::WriterBuilderContext::output_file: iceberg::io::OutputFile
+pub iceberg::formats::WriterBuilderContext::overwrite: bool
+pub iceberg::formats::WriterBuilderContext::properties: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
+pub iceberg::formats::WriterBuilderContext::schema: core::option::Option<iceberg::spec::SchemaRef>
 impl<S> iceberg::formats::WriterBuilderContext<S>
-pub fn iceberg::formats::WriterBuilderContext<S>::aad_prefix(&self) -> core::option::Option<&[u8]>
-pub fn iceberg::formats::WriterBuilderContext<S>::content(&self) -> iceberg::spec::DataContentType
-pub fn iceberg::formats::WriterBuilderContext<S>::encryption_key(&self) -> core::option::Option<&iceberg::encryption::SecureKey>
-pub fn iceberg::formats::WriterBuilderContext<S>::engine_schema(&self) -> core::option::Option<&S>
-pub fn iceberg::formats::WriterBuilderContext<S>::into_output_file(self) -> iceberg::io::OutputFile
-pub fn iceberg::formats::WriterBuilderContext<S>::into_output_file_with_key_metadata(self) -> iceberg::Result<(iceberg::io::OutputFile, core::option::Option<iceberg::encryption::StandardKeyMetadata>)>
-pub fn iceberg::formats::WriterBuilderContext<S>::key_metadata(&self) -> core::option::Option<&iceberg::encryption::StandardKeyMetadata>
-pub fn iceberg::formats::WriterBuilderContext<S>::metadata(&self) -> &std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub fn iceberg::formats::WriterBuilderContext<S>::new(output_file: iceberg::io::OutputFile) -> Self
-pub fn iceberg::formats::WriterBuilderContext<S>::output_file(&self) -> &iceberg::io::OutputFile
-pub fn iceberg::formats::WriterBuilderContext<S>::overwrite(&self) -> bool
-pub fn iceberg::formats::WriterBuilderContext<S>::properties(&self) -> &std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
-pub fn iceberg::formats::WriterBuilderContext<S>::schema(&self) -> core::option::Option<&iceberg::spec::SchemaRef>
-pub fn iceberg::formats::WriterBuilderContext<S>::take_engine_schema(&mut self) -> core::option::Option<S>
-impl<S> iceberg::formats::WriterBuilderContext<S>
-pub fn iceberg::formats::WriterBuilderContext<S>::builder() -> WriterBuilderContextBuilder<S, ((), (), (), (), (), (), (), (), (), ())>
 pub trait iceberg::formats::FileAppender: core::marker::Send + 'static
 pub type iceberg::formats::FileAppender::Data: core::marker::Send + 'static
 pub fn iceberg::formats::FileAppender::close(self) -> impl core::future::future::Future<Output = iceberg::Result<iceberg::spec::DataFileBuilder>> + core::marker::Send

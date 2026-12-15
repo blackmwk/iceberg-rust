@@ -22,7 +22,6 @@ use std::sync::Arc;
 
 use futures::stream::BoxStream;
 use futures::{Future, Stream};
-use typed_builder::TypedBuilder;
 
 use super::model::DynFormatModelRef;
 use crate::Result;
@@ -49,42 +48,49 @@ pub trait FileReader: Stream<Item = Result<Self::Data>> + Send + 'static {
 pub type BoxFileReader<D, S> = Pin<Box<dyn FileReader<Data = D, Schema = S, Item = Result<D>>>>;
 
 /// Input file and options for one read.
-#[derive(TypedBuilder)]
-#[builder(field_defaults(setter(prefix = "with_")))]
 #[non_exhaustive]
 pub struct ReaderBuilderContext<S> {
     /// File to read.
     pub input_file: InputFile,
     /// Byte range as a start offset and length.
-    #[builder(default, setter(strip_option))]
     pub split: Option<(u64, u64)>,
     /// Iceberg projection, or the full file schema when omitted.
-    #[builder(default, setter(strip_option))]
     pub projected_schema: Option<SchemaRef>,
     /// Optional engine representation of the projected data.
-    #[builder(default, setter(strip_option))]
     pub engine_projection: Option<S>,
     /// Whether field matching and predicate binding are case-sensitive.
-    #[builder(default = true)]
     pub case_sensitive: bool,
     /// Best-effort pushdown predicate. Callers apply residuals for exact filtering.
-    #[builder(default, setter(strip_option))]
     pub filter: Option<BoundPredicate>,
     /// Format-specific reader properties.
-    #[builder(default)]
     pub properties: HashMap<String, String>,
     /// Target number of records per batch.
-    #[builder(default, setter(strip_option))]
     pub batch_size: Option<usize>,
     /// Metadata-derived constant values keyed by Iceberg field ID.
-    #[builder(default)]
     pub id_to_constant: HashMap<i32, Literal>,
     /// Field ID mapping for files without embedded IDs.
-    #[builder(default, setter(strip_option))]
     pub name_mapping: Option<Arc<NameMapping>>,
     /// Encoded [`StandardKeyMetadata`](crate::encryption::StandardKeyMetadata) for decryption.
-    #[builder(default, setter(strip_option))]
     pub key_metadata: Option<SensitiveBytes>,
+}
+
+impl<S> ReaderBuilderContext<S> {
+    /// Creates a context for reading the full file with default options.
+    pub fn new(input_file: InputFile) -> Self {
+        Self {
+            input_file,
+            split: None,
+            projected_schema: None,
+            engine_projection: None,
+            case_sensitive: true,
+            filter: None,
+            properties: HashMap::new(),
+            batch_size: None,
+            id_to_constant: HashMap::new(),
+            name_mapping: None,
+            key_metadata: None,
+        }
+    }
 }
 
 /// Opens a typed reader for one input file.
@@ -123,9 +129,7 @@ where
     pub(crate) fn new(model: DynFormatModelRef<D, S>, input_file: InputFile) -> Self {
         Self {
             model,
-            context: ReaderBuilderContext::builder()
-                .with_input_file(input_file)
-                .build(),
+            context: ReaderBuilderContext::new(input_file),
         }
     }
 

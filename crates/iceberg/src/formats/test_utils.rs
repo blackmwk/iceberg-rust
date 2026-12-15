@@ -137,7 +137,7 @@ impl FormatWriteBuilder for CustomWriteBuilder {
         context: WriterBuilderContext<Self::Schema>,
     ) -> crate::Result<Self::Writer> {
         Ok(CustomAppender {
-            output_file: context.into_output_file(),
+            output_file: context.output_file,
             rows: Vec::new(),
         })
     }
