@@ -17,7 +17,10 @@
 
 use std::fmt;
 
-use super::{ContentMetadata, DynFileAppender, ModelWriteBuilder, resolve_partition_metadata};
+use super::{
+    ContentMetadata, DynFileAppender, ModelWriteBuilder, RollingFileAppender,
+    resolve_partition_metadata,
+};
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
@@ -150,6 +153,15 @@ impl<D: Send + 'static> fmt::Debug for PositionDeleteWriter<D> {
 }
 
 impl<D: Send + 'static> PositionDeleteWriter<D> {
+    /// Creates a [`RollingFileAppender`] that calls `open` for each new position delete file.
+    pub fn rolling<F, Fut>(target_bytes: usize, open: F) -> RollingFileAppender<Self, F>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<Self>>,
+    {
+        RollingFileAppender::new(target_bytes, open)
+    }
+
     /// Appends a batch or record of `(file_path, pos)` deletes sorted by `(file_path, pos)`.
     pub async fn write(&mut self, data: &D) -> Result<()> {
         self.appender.write(data).await

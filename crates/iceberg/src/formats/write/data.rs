@@ -17,7 +17,10 @@
 
 use std::fmt;
 
-use super::{ContentMetadata, DynFileAppender, ModelWriteBuilder, resolve_partition_metadata};
+use super::{
+    ContentMetadata, DynFileAppender, ModelWriteBuilder, RollingFileAppender,
+    resolve_partition_metadata,
+};
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
@@ -166,6 +169,15 @@ impl<D: Send + 'static> fmt::Debug for DataWriter<D> {
 }
 
 impl<D: Send + 'static> DataWriter<D> {
+    /// Creates a [`RollingFileAppender`] that calls `open` for each new data file.
+    pub fn rolling<F, Fut>(target_bytes: usize, open: F) -> RollingFileAppender<Self, F>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<Self>>,
+    {
+        RollingFileAppender::new(target_bytes, open)
+    }
+
     /// Appends a batch or record to the data file.
     pub async fn write(&mut self, data: &D) -> Result<()> {
         self.appender.write(data).await

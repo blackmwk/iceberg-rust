@@ -34,62 +34,116 @@ pub struct RollingFileAppender<W, F> {
     files: Vec<DataFile>,
 }
 
-macro_rules! impl_rolling {
-    ($writer:ident) => {
-        impl<D: Send + 'static> $writer<D> {
-            /// Creates a [`RollingFileAppender`] that calls `open` for each new file.
-            pub fn rolling<F, Fut>(target_bytes: usize, open: F) -> RollingFileAppender<Self, F>
-            where
-                F: FnMut() -> Fut,
-                Fut: Future<Output = Result<Self>>,
-            {
-                RollingFileAppender {
-                    target_bytes,
-                    open,
-                    current: None,
-                    files: Vec::new(),
-                }
-            }
+impl<W, F, Fut> RollingFileAppender<W, F>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<W>>,
+{
+    pub(super) fn new(target_bytes: usize, open: F) -> Self {
+        Self {
+            target_bytes,
+            open,
+            current: None,
+            files: Vec::new(),
         }
+    }
 
-        impl<D, F, Fut> RollingFileAppender<$writer<D>, F>
-        where
-            D: Send + 'static,
-            F: FnMut() -> Fut,
-            Fut: Future<Output = Result<$writer<D>>>,
-        {
-            /// Appends one whole record or batch, closing the file if it reaches the target.
-            pub async fn write(&mut self, data: &D) -> Result<()> {
-                let writer = match &mut self.current {
-                    Some(writer) => writer,
-                    None => self.current.insert((self.open)().await?),
-                };
-                writer.write(data).await?;
-                if writer.current_written_size() >= self.target_bytes {
-                    self.close_current().await?;
-                }
-                Ok(())
-            }
-
-            async fn close_current(&mut self) -> Result<()> {
-                if let Some(writer) = self.current.take() {
-                    self.files.push(writer.close().await?);
-                }
-                Ok(())
-            }
-
-            /// Finishes the last file and returns all files in creation order, or none if unused.
-            pub async fn close(mut self) -> Result<Vec<DataFile>> {
-                self.close_current().await?;
-                Ok(self.files)
-            }
+    async fn current_writer(&mut self) -> Result<&mut W> {
+        match self.current {
+            Some(ref mut writer) => Ok(writer),
+            None => Ok(self.current.insert((self.open)().await?)),
         }
-    };
+    }
+
+    async fn roll_if_needed(
+        &mut self,
+        size: usize,
+        close: impl AsyncFnOnce(W) -> Result<DataFile>,
+    ) -> Result<()> {
+        if size >= self.target_bytes {
+            self.close_current(close).await?;
+        }
+        Ok(())
+    }
+
+    async fn close_current(
+        &mut self,
+        close: impl AsyncFnOnce(W) -> Result<DataFile>,
+    ) -> Result<()> {
+        if let Some(writer) = self.current.take() {
+            self.files.push(close(writer).await?);
+        }
+        Ok(())
+    }
+
+    async fn finish(
+        mut self,
+        close: impl AsyncFnOnce(W) -> Result<DataFile>,
+    ) -> Result<Vec<DataFile>> {
+        self.close_current(close).await?;
+        Ok(self.files)
+    }
 }
 
-impl_rolling!(DataWriter);
-impl_rolling!(EqualityDeleteWriter);
-impl_rolling!(PositionDeleteWriter);
+impl<D, F, Fut> RollingFileAppender<DataWriter<D>, F>
+where
+    D: Send + 'static,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<DataWriter<D>>>,
+{
+    /// Appends a record or batch, closing the data file if it reaches the target.
+    pub async fn write(&mut self, data: &D) -> Result<()> {
+        let writer = self.current_writer().await?;
+        writer.write(data).await?;
+        let size = writer.current_written_size();
+        self.roll_if_needed(size, DataWriter::close).await
+    }
+
+    /// Finishes the last file and returns all data files in creation order.
+    pub async fn close(self) -> Result<Vec<DataFile>> {
+        self.finish(DataWriter::close).await
+    }
+}
+
+impl<D, F, Fut> RollingFileAppender<EqualityDeleteWriter<D>, F>
+where
+    D: Send + 'static,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<EqualityDeleteWriter<D>>>,
+{
+    /// Appends a record or batch, closing the equality delete file if it reaches the target.
+    pub async fn write(&mut self, data: &D) -> Result<()> {
+        let writer = self.current_writer().await?;
+        writer.write(data).await?;
+        let size = writer.current_written_size();
+        self.roll_if_needed(size, EqualityDeleteWriter::close).await
+    }
+
+    /// Finishes the last file and returns all equality delete files in creation order.
+    pub async fn close(self) -> Result<Vec<DataFile>> {
+        self.finish(EqualityDeleteWriter::close).await
+    }
+}
+
+impl<D, F, Fut> RollingFileAppender<PositionDeleteWriter<D>, F>
+where
+    D: Send + 'static,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<PositionDeleteWriter<D>>>,
+{
+    /// Appends a record or batch, closing the position delete file if it reaches the target.
+    pub async fn write(&mut self, data: &D) -> Result<()> {
+        let writer = self.current_writer().await?;
+        writer.write(data).await?;
+        let size = writer.current_written_size();
+        self.roll_if_needed(size, PositionDeleteWriter::close).await
+    }
+
+    /// Finishes the last file and returns all position delete files in creation order.
+    pub async fn close(self) -> Result<Vec<DataFile>> {
+        self.finish(PositionDeleteWriter::close).await
+    }
+}
 
 #[cfg(test)]
 mod tests {
