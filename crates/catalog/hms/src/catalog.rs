@@ -60,7 +60,6 @@ pub struct HmsCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
-    format_model_registry: FormatModelRegistry,
 }
 
 impl CatalogBuilder for HmsCatalogBuilder {
@@ -78,11 +77,6 @@ impl CatalogBuilder for HmsCatalogBuilder {
 
     fn with_runtime(mut self, runtime: Runtime) -> Self {
         self.runtime = Some(runtime);
-        self
-    }
-
-    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
-        self.format_model_registry = registry;
         self
     }
 
@@ -109,7 +103,6 @@ impl CatalogBuilder for HmsCatalogBuilder {
                 props,
                 self.storage_factory,
                 runtime,
-                self.format_model_registry,
                 kms_client,
             )
         }
@@ -202,7 +195,6 @@ impl HmsCatalog {
         props: HashMap<String, String>,
         storage_factory: Option<Arc<dyn StorageFactory>>,
         runtime: Runtime,
-        format_model_registry: FormatModelRegistry,
         kms_client: Option<Arc<dyn KeyManagementClient>>,
     ) -> Result<Self> {
         let address = properties
@@ -243,7 +235,7 @@ impl HmsCatalog {
             client: HmsClient(client),
             file_io,
             runtime,
-            format_model_registry,
+            format_model_registry: FormatModelRegistry::new(),
             kms_client,
         })
     }
@@ -255,6 +247,10 @@ impl HmsCatalog {
 
 #[async_trait]
 impl Catalog for HmsCatalog {
+    fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
     /// HMS doesn't support nested namespaces.
     ///
     /// We will return empty list if parent is some.

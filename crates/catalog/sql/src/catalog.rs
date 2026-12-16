@@ -103,7 +103,6 @@ pub struct SqlCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
-    format_model_registry: FormatModelRegistry,
 }
 
 impl SqlCatalogBuilder {
@@ -181,11 +180,6 @@ impl CatalogBuilder for SqlCatalogBuilder {
         self
     }
 
-    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
-        self.format_model_registry = registry;
-        self
-    }
-
     fn load(
         self,
         name: impl Into<String>,
@@ -231,7 +225,6 @@ impl CatalogBuilder for SqlCatalogBuilder {
                 merged_props,
                 self.storage_factory,
                 runtime,
-                self.format_model_registry,
                 kms_client,
             )
             .await
@@ -411,7 +404,6 @@ impl SqlCatalog {
         props: HashMap<String, String>,
         storage_factory: Option<Arc<dyn StorageFactory>>,
         runtime: Runtime,
-        format_model_registry: FormatModelRegistry,
         kms_client: Option<Arc<dyn KeyManagementClient>>,
     ) -> Result<Self> {
         let factory = storage_factory.ok_or_else(|| {
@@ -511,7 +503,7 @@ impl SqlCatalog {
             connection: pool,
             fileio,
             runtime,
-            format_model_registry,
+            format_model_registry: FormatModelRegistry::new(),
             kms_client,
             schema_version,
         })
@@ -585,6 +577,10 @@ impl SqlCatalog {
 
 #[async_trait]
 impl Catalog for SqlCatalog {
+    fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
     async fn list_namespaces(
         &self,
         parent: Option<&NamespaceIdent>,

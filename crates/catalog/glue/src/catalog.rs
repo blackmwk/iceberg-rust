@@ -63,7 +63,6 @@ pub struct GlueCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
-    format_model_registry: FormatModelRegistry,
 }
 
 impl CatalogBuilder for GlueCatalogBuilder {
@@ -81,11 +80,6 @@ impl CatalogBuilder for GlueCatalogBuilder {
 
     fn with_runtime(mut self, runtime: Runtime) -> Self {
         self.runtime = Some(runtime);
-        self
-    }
-
-    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
-        self.format_model_registry = registry;
         self
     }
 
@@ -119,7 +113,6 @@ impl CatalogBuilder for GlueCatalogBuilder {
                 props,
                 self.storage_factory,
                 runtime,
-                self.format_model_registry,
                 kms_client,
             )
             .await
@@ -168,7 +161,6 @@ impl GlueCatalog {
         props: HashMap<String, String>,
         storage_factory: Option<Arc<dyn StorageFactory>>,
         runtime: Runtime,
-        format_model_registry: FormatModelRegistry,
         kms_client: Option<Arc<dyn KeyManagementClient>>,
     ) -> Result<Self> {
         let sdk_config = create_sdk_config(&props, properties.uri.as_ref()).await;
@@ -220,7 +212,7 @@ impl GlueCatalog {
             client: GlueClient(client),
             file_io,
             runtime,
-            format_model_registry,
+            format_model_registry: FormatModelRegistry::new(),
             kms_client,
         })
     }
@@ -293,6 +285,10 @@ impl GlueCatalog {
 
 #[async_trait]
 impl Catalog for GlueCatalog {
+    fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
     /// List namespaces from glue catalog.
     ///
     /// Glue doesn't support nested namespaces.

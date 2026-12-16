@@ -32,7 +32,10 @@ use futures::TryStreamExt;
 use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::encryption::{SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
-use iceberg::formats::{FileReaderBuilder, FormatModel, FormatModelRegistry, ReaderBuilderContext};
+use iceberg::formats::{
+    DataWriter, EqualityDeleteWriter, FileReaderBuilder, FormatModel, FormatModelRegistry,
+    PositionDeleteWriter, ReaderBuilderContext,
+};
 use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
 use iceberg::metadata_columns::{RESERVED_COL_NAME_POS, get_metadata_field};
@@ -43,14 +46,7 @@ use iceberg::spec::{
     Transform, Type,
 };
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
-use iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
 use iceberg::writer::base_writer::position_delete_writer::position_delete_schema;
-use iceberg::writer::file_writer::FormatFileWriterBuilder;
-use iceberg::writer::file_writer::location_generator::{
-    DefaultFileNameGenerator, DefaultLocationGenerator,
-};
-use iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
-use iceberg::writer::{IcebergWriter, IcebergWriterBuilder};
 use iceberg::{Catalog, CatalogBuilder, ErrorKind, NamespaceIdent, TableCreation};
 use iceberg_format_avro::AvroFormatModel;
 use iceberg_format_parquet::ParquetFormatModel;
@@ -1236,47 +1232,186 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
 }
 
 #[rstest]
-#[case::parquet(DataFileFormat::Parquet)]
-#[case::avro(DataFileFormat::Avro)]
+#[case::unused(0, 1, 0)]
+#[case::below_target(2, usize::MAX, 1)]
+#[case::roll_on_final_write(2, 1, 2)]
 #[tokio::test]
-async fn format_file_writer_builder_integrates_with_rolling_data_file_writer(
-    #[case] format: DataFileFormat,
-) {
-    let temp_dir = TempDir::new().unwrap();
-    let file_io = FileIO::new_with_fs();
+async fn rolling_data_files_preserve_partition_keys_and_rows(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+    #[case] writes: usize,
+    #[case] target_bytes: usize,
+    #[case] expected_files: usize,
+) -> iceberg::Result<()> {
+    let file_io = FileIO::new_with_memory();
+    let registry = format_registry();
     let schema = simple_schema();
-    let location_gen =
-        DefaultLocationGenerator::with_data_location(temp_dir.path().to_str().unwrap().to_string());
-    let file_name_gen = DefaultFileNameGenerator::new("roll".to_string(), None, format);
+    let spec = PartitionSpec::builder(schema.clone())
+        .with_spec_id(3)
+        .add_partition_field("id", "id_part", Transform::Identity)?
+        .build()?;
+    let partition = Struct::from_iter([Some(Literal::int(42))]);
+    let batches = [
+        simple_batch(&schema, vec![42, 42], vec![Some("a"), Some("b")]),
+        simple_batch(&schema, vec![42], vec![Some("c")]),
+    ];
 
-    let format_builder =
-        FormatFileWriterBuilder::new(format, schema.clone()).with_registry(format_registry());
-    let rolling_builder = RollingFileWriterBuilder::new(
-        format_builder,
-        256,
-        file_io.clone(),
-        location_gen,
-        file_name_gen,
-    );
-    let mut data_writer = DataFileWriterBuilder::new(rolling_builder)
-        .build(None)
-        .await
-        .unwrap();
-
-    for i in 0..4 {
-        let ids: Vec<i32> = (i * 25..(i + 1) * 25).collect();
-        let names: Vec<String> = ids.iter().map(|v| format!("payload-{v:04}")).collect();
-        let refs: Vec<Option<&str>> = names.iter().map(|s| Some(s.as_str())).collect();
-        data_writer
-            .write(simple_batch(&schema, ids, refs))
+    let open = async |id: u8| {
+        let output = file_io.new_output(format!("memory:///data/{id}.{format}"))?;
+        registry
+            .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, output)?
+            .schema(schema.clone())
+            .spec(spec.clone())
+            .partition(partition.clone())
+            .key_metadata(StandardKeyMetadata::try_new(&[id; 16])?)
+            .build()
             .await
-            .unwrap();
+    };
+    let mut opened = 0;
+    let mut appender = DataWriter::rolling(target_bytes, || {
+        opened += 1;
+        open(opened)
+    });
+    for batch in &batches[..writes] {
+        appender.write(batch).await?;
     }
-    let data_files = data_writer.close().await.unwrap();
-    assert!(data_files.len() >= 2);
-    assert!(data_files.iter().all(|df| df.file_format() == format));
-    let total_rows: u64 = data_files.iter().map(|df| df.record_count()).sum();
-    assert_eq!(total_rows, 100);
+    let files = appender.close().await?;
+    assert_eq!(
+        (files.len(), usize::from(opened)),
+        (expected_files, expected_files)
+    );
+    if let [first, second] = files.as_slice() {
+        assert_ne!(first.key_metadata(), second.key_metadata());
+    }
+    let mut actual = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        assert_eq!(
+            file.file_path(),
+            format!("memory:///data/{}.{format}", i + 1)
+        );
+        assert_eq!(file.partition(), &partition);
+        assert_eq!(file.file_format(), format);
+        let reader = registry
+            .read_builder::<RecordBatch, ArrowSchemaRef>(
+                format,
+                file_io.new_input(file.file_path())?,
+            )?
+            .project(schema.clone())
+            .with_key_metadata(file.key_metadata().unwrap())
+            .build()
+            .await?;
+        let rows: Vec<RecordBatch> = reader.try_collect().await?;
+        assert_eq!(
+            file.record_count(),
+            rows.iter().map(|b| b.num_rows() as u64).sum::<u64>()
+        );
+        actual.extend(rows);
+    }
+    let arrow_schema = batches[0].schema();
+    assert_eq!(
+        concat_batches(&arrow_schema, &actual)?,
+        concat_batches(&arrow_schema, &batches[..writes])?
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::unused(0, 1, 0)]
+#[case::below_target(2, usize::MAX, 1)]
+#[case::roll_on_final_write(2, 1, 2)]
+#[tokio::test]
+async fn rolling_deletes_finalize_ids_and_references_per_file(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+    #[case] writes: usize,
+    #[case] target_bytes: usize,
+    #[case] expected_files: usize,
+) -> iceberg::Result<()> {
+    let file_io = FileIO::new_with_memory();
+    let registry = format_registry();
+    let schema = simple_schema();
+    let mut eq_paths = (0..expected_files).map(|i| format!("memory:///eq/{i}.{format}"));
+    let mut pos_paths = (0..expected_files).map(|i| format!("memory:///pos/{i}.{format}"));
+    let open_eq = async |path: String| {
+        registry
+            .equality_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
+                format,
+                file_io.new_output(path)?,
+            )?
+            .schema(schema.clone())
+            .equality_field_ids([1])
+            .build()
+            .await
+    };
+    let open_pos = async |path: String| {
+        registry
+            .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
+                format,
+                file_io.new_output(path)?,
+            )?
+            .build()
+            .await
+    };
+    let mut eq = EqualityDeleteWriter::rolling(target_bytes, || open_eq(eq_paths.next().unwrap()));
+    let mut pos =
+        PositionDeleteWriter::rolling(target_bytes, || open_pos(pos_paths.next().unwrap()));
+    let paths = ["memory:///data/a", "memory:///data/b"];
+    for (i, path) in paths[..writes].iter().enumerate() {
+        eq.write(&simple_batch(&schema, vec![i as i32], vec![None]))
+            .await?;
+        pos.write(&RecordBatch::try_new(
+            position_delete_arrow_schema(),
+            vec![
+                Arc::new(StringArray::from(vec![*path])),
+                Arc::new(Int64Array::from(vec![0i64])),
+            ],
+        )?)
+        .await?;
+    }
+    let eq_files = eq.close().await?;
+    let pos_files = pos.close().await?;
+    assert_eq!(
+        (eq_files.len(), pos_files.len()),
+        (expected_files, expected_files)
+    );
+    for (i, (eq, pos)) in eq_files.iter().zip(&pos_files).enumerate() {
+        assert_eq!(eq.content_type(), DataContentType::EqualityDeletes);
+        assert_eq!(eq.equality_ids(), Some(vec![1]));
+        assert_eq!(pos.content_type(), DataContentType::PositionDeletes);
+        assert_eq!(
+            pos.referenced_data_file().as_deref(),
+            (expected_files == 2).then_some(paths[i])
+        );
+    }
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn rolling_writer_keeps_buffered_rows_after_rejecting_a_batch(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    let file_io = FileIO::new_with_memory();
+    let registry = format_registry();
+    let mut writer = PositionDeleteWriter::rolling(usize::MAX, || async {
+        registry
+            .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
+                format,
+                file_io.new_output("memory:///pos/deletes")?,
+            )?
+            .build()
+            .await
+    });
+    let valid = RecordBatch::try_new(position_delete_arrow_schema(), vec![
+        Arc::new(StringArray::from(vec!["memory:///data/a"])),
+        Arc::new(Int64Array::from(vec![0i64])),
+    ])?;
+    writer.write(&valid).await?;
+    let invalid = simple_batch(&simple_schema(), vec![1], vec![None]);
+    let err = writer.write(&invalid).await.unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::DataInvalid);
+    let files = writer.close().await?;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].record_count(), 1);
+    Ok(())
 }
 
 #[rstest]
@@ -1401,13 +1536,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
 ) {
     let temp_dir = TempDir::new().unwrap();
     let warehouse = format!("file://{}", temp_dir.path().join("warehouse").display());
-    let scan_registry = FormatModelRegistry::new();
-    scan_registry.register(AvroFormatModel).unwrap();
-    if let Some(model) = &parquet_override {
-        scan_registry.register(model.clone()).unwrap();
-    }
     let catalog = MemoryCatalogBuilder::default()
-        .with_format_model_registry(scan_registry)
         .with_storage_factory(Arc::new(LocalFsStorageFactory))
         .load(
             "memory",
@@ -1429,6 +1558,12 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         )
         .await
         .unwrap();
+
+    let scan_registry = catalog.format_model_registry();
+    scan_registry.register(AvroFormatModel).unwrap();
+    if let Some(model) = &parquet_override {
+        scan_registry.register(model.clone()).unwrap();
+    }
 
     let registry = format_registry();
     let file_io = table.file_io();

@@ -255,15 +255,21 @@ mod tests {
     use crate::spec::{DataFileFormat, PartitionSpec, Schema};
 
     #[tokio::test]
-    async fn default_registry_is_shared_only_within_a_catalog() -> crate::Result<()> {
+    async fn catalog_registrations_reach_existing_and_reloaded_tables() -> crate::Result<()> {
         let catalog = new_memory_catalog().await;
         let table = create_table_with_namespace(&catalog).await;
-        table.format_model_registry().register(CustomFormatModel)?;
+        let catalog: &dyn Catalog = &catalog;
+        let registry = catalog.format_model_registry();
+        registry.register(CustomFormatModel)?;
+        let model = registry.model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)?;
 
         let reloaded = catalog.load_table(table.identifier()).await?;
-        reloaded
-            .format_model_registry()
-            .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)?;
+        for table in [table, reloaded] {
+            let from_table = table
+                .format_model_registry()
+                .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)?;
+            assert!(Arc::ptr_eq(&model, &from_table));
+        }
 
         let other = create_table_with_namespace(&new_memory_catalog().await).await;
         assert_eq!(

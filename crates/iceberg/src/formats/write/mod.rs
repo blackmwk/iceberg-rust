@@ -18,6 +18,7 @@
 mod data;
 mod equality_delete;
 mod position_delete;
+mod rolling;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -27,6 +28,7 @@ pub use equality_delete::{EqualityDeleteWriteBuilder, EqualityDeleteWriter};
 use futures::Future;
 use futures::future::BoxFuture;
 pub use position_delete::{PositionDeleteWriteBuilder, PositionDeleteWriter};
+pub use rolling::RollingFileAppender;
 
 use super::model::DynFormatModelRef;
 use crate::encryption::{SecureKey, StandardKeyMetadata};

@@ -58,6 +58,12 @@ use crate::{Error, ErrorKind, Result};
 #[async_trait]
 #[cfg_attr(test, automock)]
 pub trait Catalog: Debug + Sync + Send {
+    /// Returns the format registry shared by this catalog and its tables.
+    ///
+    /// Each catalog starts with its own empty registry. New registrations are
+    /// visible to tables already created, registered, or loaded by this catalog.
+    fn format_model_registry(&self) -> &FormatModelRegistry;
+
     /// List namespaces inside the catalog.
     async fn list_namespaces(&self, parent: Option<&NamespaceIdent>)
     -> Result<Vec<NamespaceIdent>>;
@@ -185,9 +191,6 @@ pub trait CatalogBuilder: Default + Debug + Send + Sync {
     /// it creates. Tasks such as scan planning and delete file processing
     /// will be spawned on this runtime.
     fn with_runtime(self, runtime: Runtime) -> Self;
-
-    /// Shares a file format registry with tables created, registered, or loaded by the catalog.
-    fn with_format_model_registry(self, registry: FormatModelRegistry) -> Self;
 
     /// Create a new catalog instance.
     fn load(

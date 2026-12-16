@@ -853,6 +853,8 @@ pub async fn iceberg::formats::DataWriter<D>::close(self) -> iceberg::Result<ice
 pub fn iceberg::formats::DataWriter<D>::current_row_num(&self) -> usize
 pub fn iceberg::formats::DataWriter<D>::current_written_size(&self) -> usize
 pub async fn iceberg::formats::DataWriter<D>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D: core::marker::Send + 'static> iceberg::formats::DataWriter<D>
+pub fn iceberg::formats::DataWriter<D>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where F: core::ops::function::FnMut() -> Fut, Fut: core::future::future::Future<Output = iceberg::Result<Self>>
 impl<D: core::marker::Send + 'static> core::fmt::Debug for iceberg::formats::DataWriter<D>
 pub fn iceberg::formats::DataWriter<D>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct iceberg::formats::EqualityDeleteWriteBuilder<D, S>
@@ -880,6 +882,8 @@ pub async fn iceberg::formats::EqualityDeleteWriter<D>::close(self) -> iceberg::
 pub fn iceberg::formats::EqualityDeleteWriter<D>::current_row_num(&self) -> usize
 pub fn iceberg::formats::EqualityDeleteWriter<D>::current_written_size(&self) -> usize
 pub async fn iceberg::formats::EqualityDeleteWriter<D>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D: core::marker::Send + 'static> iceberg::formats::EqualityDeleteWriter<D>
+pub fn iceberg::formats::EqualityDeleteWriter<D>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where F: core::ops::function::FnMut() -> Fut, Fut: core::future::future::Future<Output = iceberg::Result<Self>>
 impl<D: core::marker::Send + 'static> core::fmt::Debug for iceberg::formats::EqualityDeleteWriter<D>
 pub fn iceberg::formats::EqualityDeleteWriter<D>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct iceberg::formats::FormatModelRegistry
@@ -935,6 +939,8 @@ pub async fn iceberg::formats::PositionDeleteWriter<D>::close(self) -> iceberg::
 pub fn iceberg::formats::PositionDeleteWriter<D>::current_row_num(&self) -> usize
 pub fn iceberg::formats::PositionDeleteWriter<D>::current_written_size(&self) -> usize
 pub async fn iceberg::formats::PositionDeleteWriter<D>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D: core::marker::Send + 'static> iceberg::formats::PositionDeleteWriter<D>
+pub fn iceberg::formats::PositionDeleteWriter<D>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where F: core::ops::function::FnMut() -> Fut, Fut: core::future::future::Future<Output = iceberg::Result<Self>>
 impl<D: core::marker::Send + 'static> core::fmt::Debug for iceberg::formats::PositionDeleteWriter<D>
 pub fn iceberg::formats::PositionDeleteWriter<D>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct iceberg::formats::ReadBuilder<D, S>
@@ -967,6 +973,16 @@ pub iceberg::formats::ReaderBuilderContext::properties: std::collections::hash::
 pub iceberg::formats::ReaderBuilderContext::split: core::option::Option<(u64, u64)>
 impl<S> iceberg::formats::ReaderBuilderContext<S>
 pub fn iceberg::formats::ReaderBuilderContext<S>::new(input_file: iceberg::io::InputFile) -> Self
+pub struct iceberg::formats::RollingFileAppender<W, F>
+impl<D, F, Fut> iceberg::formats::RollingFileAppender<iceberg::formats::DataWriter<D>, F> where D: core::marker::Send + 'static, F: core::ops::function::FnMut() -> Fut, Fut: core::future::future::Future<Output = iceberg::Result<iceberg::formats::DataWriter<D>>>
+pub async fn iceberg::formats::RollingFileAppender<iceberg::formats::DataWriter<D>, F>::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFile>>
+pub async fn iceberg::formats::RollingFileAppender<iceberg::formats::DataWriter<D>, F>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D, F, Fut> iceberg::formats::RollingFileAppender<iceberg::formats::EqualityDeleteWriter<D>, F> where D: core::marker::Send + 'static, F: core::ops::function::FnMut() -> Fut, Fut: core::future::future::Future<Output = iceberg::Result<iceberg::formats::EqualityDeleteWriter<D>>>
+pub async fn iceberg::formats::RollingFileAppender<iceberg::formats::EqualityDeleteWriter<D>, F>::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFile>>
+pub async fn iceberg::formats::RollingFileAppender<iceberg::formats::EqualityDeleteWriter<D>, F>::write(&mut self, data: &D) -> iceberg::Result<()>
+impl<D, F, Fut> iceberg::formats::RollingFileAppender<iceberg::formats::PositionDeleteWriter<D>, F> where D: core::marker::Send + 'static, F: core::ops::function::FnMut() -> Fut, Fut: core::future::future::Future<Output = iceberg::Result<iceberg::formats::PositionDeleteWriter<D>>>
+pub async fn iceberg::formats::RollingFileAppender<iceberg::formats::PositionDeleteWriter<D>, F>::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFile>>
+pub async fn iceberg::formats::RollingFileAppender<iceberg::formats::PositionDeleteWriter<D>, F>::write(&mut self, data: &D) -> iceberg::Result<()>
 #[non_exhaustive] pub struct iceberg::formats::WriterBuilderContext<S>
 pub iceberg::formats::WriterBuilderContext::aad_prefix: core::option::Option<alloc::boxed::Box<[u8]>>
 pub iceberg::formats::WriterBuilderContext::content: iceberg::spec::DataContentType
@@ -1509,6 +1525,7 @@ pub fn iceberg::memory::MemoryCatalog::create_namespace<'life0, 'life1, 'async_t
 pub fn iceberg::memory::MemoryCatalog::create_table<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent, table_creation: iceberg::TableCreation) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::table::Table>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::drop_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::drop_table<'life0, 'life1, 'async_trait>(&'life0 self, table_ident: &'life1 iceberg::TableIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn iceberg::memory::MemoryCatalog::format_model_registry(&self) -> &iceberg::formats::FormatModelRegistry
 pub fn iceberg::memory::MemoryCatalog::get_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::Namespace>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::list_namespaces<'life0, 'life1, 'async_trait>(&'life0 self, maybe_parent: core::option::Option<&'life1 iceberg::NamespaceIdent>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::NamespaceIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::list_tables<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::TableIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
@@ -1528,7 +1545,6 @@ pub fn iceberg::memory::MemoryCatalogBuilder::fmt(&self, f: &mut core::fmt::Form
 impl iceberg::CatalogBuilder for iceberg::memory::MemoryCatalogBuilder
 pub type iceberg::memory::MemoryCatalogBuilder::C = iceberg::memory::MemoryCatalog
 pub fn iceberg::memory::MemoryCatalogBuilder::load(self, name: impl core::convert::Into<alloc::string::String>, props: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>) -> impl core::future::future::Future<Output = iceberg::Result<Self::C>> + core::marker::Send
-pub fn iceberg::memory::MemoryCatalogBuilder::with_format_model_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
 pub fn iceberg::memory::MemoryCatalogBuilder::with_kms_client_factory(self, kms_client_factory: alloc::sync::Arc<dyn iceberg::encryption::kms::KmsClientFactory>) -> Self
 pub fn iceberg::memory::MemoryCatalogBuilder::with_runtime(self, runtime: iceberg::Runtime) -> Self
 pub fn iceberg::memory::MemoryCatalogBuilder::with_storage_factory(self, storage_factory: alloc::sync::Arc<dyn iceberg::io::StorageFactory>) -> Self
@@ -4000,34 +4016,6 @@ impl<B: core::clone::Clone + iceberg::writer::file_writer::FileWriterBuilder, L:
 pub fn iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder<B, L, F>::clone(&self) -> iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder<B, L, F>
 impl<B: core::fmt::Debug + iceberg::writer::file_writer::FileWriterBuilder, L: core::fmt::Debug + iceberg::writer::file_writer::location_generator::LocationGenerator, F: core::fmt::Debug + iceberg::writer::file_writer::location_generator::FileNameGenerator> core::fmt::Debug for iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder<B, L, F>
 pub fn iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder<B, L, F>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct iceberg::writer::file_writer::FormatFileWriter
-impl core::fmt::Debug for iceberg::writer::file_writer::FormatFileWriter
-pub fn iceberg::writer::file_writer::FormatFileWriter::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl iceberg::writer::CurrentFileStatus for iceberg::writer::file_writer::FormatFileWriter
-pub fn iceberg::writer::file_writer::FormatFileWriter::current_file_path(&self) -> alloc::string::String
-pub fn iceberg::writer::file_writer::FormatFileWriter::current_row_num(&self) -> usize
-pub fn iceberg::writer::file_writer::FormatFileWriter::current_written_size(&self) -> usize
-impl iceberg::writer::file_writer::FileWriter for iceberg::writer::file_writer::FormatFileWriter
-pub async fn iceberg::writer::file_writer::FormatFileWriter::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFileBuilder>>
-pub async fn iceberg::writer::file_writer::FormatFileWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
-pub struct iceberg::writer::file_writer::FormatFileWriterBuilder
-impl iceberg::writer::file_writer::FormatFileWriterBuilder
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::new(format: iceberg::spec::DataFileFormat, schema: iceberg::spec::SchemaRef) -> Self
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_content(self, content: iceberg::spec::DataContentType) -> Self
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_encryption_manager(self, encryption_manager: alloc::sync::Arc<iceberg::encryption::EncryptionManager>) -> Self
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_engine_schema(self, engine_schema: arrow_schema::schema::SchemaRef) -> Self
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_meta(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_overwrite(self, overwrite: bool) -> Self
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_properties<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_property(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::with_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
-impl core::clone::Clone for iceberg::writer::file_writer::FormatFileWriterBuilder
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::clone(&self) -> iceberg::writer::file_writer::FormatFileWriterBuilder
-impl core::fmt::Debug for iceberg::writer::file_writer::FormatFileWriterBuilder
-pub fn iceberg::writer::file_writer::FormatFileWriterBuilder::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl iceberg::writer::file_writer::FileWriterBuilder for iceberg::writer::file_writer::FormatFileWriterBuilder
-pub type iceberg::writer::file_writer::FormatFileWriterBuilder::R = iceberg::writer::file_writer::FormatFileWriter
-pub async fn iceberg::writer::file_writer::FormatFileWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> iceberg::Result<Self::R>
 pub struct iceberg::writer::file_writer::ParquetWriter
 impl iceberg::writer::file_writer::ParquetWriter
 pub async fn iceberg::writer::file_writer::ParquetWriter::close_file(self) -> iceberg::Result<iceberg::spec::DataFileBuilder>
@@ -4057,18 +4045,12 @@ pub async fn iceberg::writer::file_writer::ParquetWriterBuilder::build(&self, ou
 pub trait iceberg::writer::file_writer::FileWriter<O>: core::marker::Send + iceberg::writer::CurrentFileStatus + 'static
 pub fn iceberg::writer::file_writer::FileWriter::close(self) -> impl core::future::future::Future<Output = iceberg::Result<O>> + core::marker::Send
 pub fn iceberg::writer::file_writer::FileWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> impl core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send
-impl iceberg::writer::file_writer::FileWriter for iceberg::writer::file_writer::FormatFileWriter
-pub async fn iceberg::writer::file_writer::FormatFileWriter::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFileBuilder>>
-pub async fn iceberg::writer::file_writer::FormatFileWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
 impl iceberg::writer::file_writer::FileWriter for iceberg::writer::file_writer::ParquetWriter
 pub async fn iceberg::writer::file_writer::ParquetWriter::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFileBuilder>>
 pub async fn iceberg::writer::file_writer::ParquetWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
 pub trait iceberg::writer::file_writer::FileWriterBuilder<O>: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
 pub type iceberg::writer::file_writer::FileWriterBuilder::R: iceberg::writer::file_writer::FileWriter<O>
 pub fn iceberg::writer::file_writer::FileWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> impl core::future::future::Future<Output = iceberg::Result<Self::R>> + core::marker::Send
-impl iceberg::writer::file_writer::FileWriterBuilder for iceberg::writer::file_writer::FormatFileWriterBuilder
-pub type iceberg::writer::file_writer::FormatFileWriterBuilder::R = iceberg::writer::file_writer::FormatFileWriter
-pub async fn iceberg::writer::file_writer::FormatFileWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> iceberg::Result<Self::R>
 impl iceberg::writer::file_writer::FileWriterBuilder for iceberg::writer::file_writer::ParquetWriterBuilder
 pub type iceberg::writer::file_writer::ParquetWriterBuilder::R = iceberg::writer::file_writer::ParquetWriter
 pub async fn iceberg::writer::file_writer::ParquetWriterBuilder::build(&self, output_file: iceberg::io::OutputFile) -> iceberg::Result<Self::R>
@@ -4106,10 +4088,6 @@ pub trait iceberg::writer::CurrentFileStatus
 pub fn iceberg::writer::CurrentFileStatus::current_file_path(&self) -> alloc::string::String
 pub fn iceberg::writer::CurrentFileStatus::current_row_num(&self) -> usize
 pub fn iceberg::writer::CurrentFileStatus::current_written_size(&self) -> usize
-impl iceberg::writer::CurrentFileStatus for iceberg::writer::file_writer::FormatFileWriter
-pub fn iceberg::writer::file_writer::FormatFileWriter::current_file_path(&self) -> alloc::string::String
-pub fn iceberg::writer::file_writer::FormatFileWriter::current_row_num(&self) -> usize
-pub fn iceberg::writer::file_writer::FormatFileWriter::current_written_size(&self) -> usize
 impl iceberg::writer::CurrentFileStatus for iceberg::writer::file_writer::ParquetWriter
 pub fn iceberg::writer::file_writer::ParquetWriter::current_file_path(&self) -> alloc::string::String
 pub fn iceberg::writer::file_writer::ParquetWriter::current_row_num(&self) -> usize
@@ -4349,6 +4327,7 @@ pub fn iceberg::memory::MemoryCatalog::create_namespace<'life0, 'life1, 'async_t
 pub fn iceberg::memory::MemoryCatalog::create_table<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent, table_creation: iceberg::TableCreation) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::table::Table>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::drop_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::drop_table<'life0, 'life1, 'async_trait>(&'life0 self, table_ident: &'life1 iceberg::TableIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn iceberg::memory::MemoryCatalog::format_model_registry(&self) -> &iceberg::formats::FormatModelRegistry
 pub fn iceberg::memory::MemoryCatalog::get_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::Namespace>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::list_namespaces<'life0, 'life1, 'async_trait>(&'life0 self, maybe_parent: core::option::Option<&'life1 iceberg::NamespaceIdent>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::NamespaceIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::list_tables<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::TableIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
@@ -4536,6 +4515,7 @@ pub fn iceberg::Catalog::create_namespace<'life0, 'life1, 'async_trait>(&'life0 
 pub fn iceberg::Catalog::create_table<'life0, 'life1, 'async_trait>(&'life0 self, namespace: &'life1 iceberg::NamespaceIdent, creation: iceberg::TableCreation) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::table::Table>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::Catalog::drop_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::Catalog::drop_table<'life0, 'life1, 'async_trait>(&'life0 self, table: &'life1 iceberg::TableIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn iceberg::Catalog::format_model_registry(&self) -> &iceberg::formats::FormatModelRegistry
 pub fn iceberg::Catalog::get_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::Namespace>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::Catalog::list_namespaces<'life0, 'life1, 'async_trait>(&'life0 self, parent: core::option::Option<&'life1 iceberg::NamespaceIdent>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::NamespaceIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::Catalog::list_tables<'life0, 'life1, 'async_trait>(&'life0 self, namespace: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::TableIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
@@ -4552,6 +4532,7 @@ pub fn iceberg::memory::MemoryCatalog::create_namespace<'life0, 'life1, 'async_t
 pub fn iceberg::memory::MemoryCatalog::create_table<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent, table_creation: iceberg::TableCreation) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::table::Table>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::drop_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::drop_table<'life0, 'life1, 'async_trait>(&'life0 self, table_ident: &'life1 iceberg::TableIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn iceberg::memory::MemoryCatalog::format_model_registry(&self) -> &iceberg::formats::FormatModelRegistry
 pub fn iceberg::memory::MemoryCatalog::get_namespace<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<iceberg::Namespace>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::list_namespaces<'life0, 'life1, 'async_trait>(&'life0 self, maybe_parent: core::option::Option<&'life1 iceberg::NamespaceIdent>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::NamespaceIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn iceberg::memory::MemoryCatalog::list_tables<'life0, 'life1, 'async_trait>(&'life0 self, namespace_ident: &'life1 iceberg::NamespaceIdent) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::TableIdent>>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
@@ -4566,14 +4547,12 @@ pub fn iceberg::memory::MemoryCatalog::update_table<'life0, 'async_trait>(&'life
 pub trait iceberg::CatalogBuilder: core::default::Default + core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub type iceberg::CatalogBuilder::C: iceberg::Catalog
 pub fn iceberg::CatalogBuilder::load(self, name: impl core::convert::Into<alloc::string::String>, props: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>) -> impl core::future::future::Future<Output = iceberg::Result<Self::C>> + core::marker::Send
-pub fn iceberg::CatalogBuilder::with_format_model_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
 pub fn iceberg::CatalogBuilder::with_kms_client_factory(self, kms_client_factory: alloc::sync::Arc<dyn iceberg::encryption::kms::KmsClientFactory>) -> Self
 pub fn iceberg::CatalogBuilder::with_runtime(self, runtime: iceberg::Runtime) -> Self
 pub fn iceberg::CatalogBuilder::with_storage_factory(self, storage_factory: alloc::sync::Arc<dyn iceberg::io::StorageFactory>) -> Self
 impl iceberg::CatalogBuilder for iceberg::memory::MemoryCatalogBuilder
 pub type iceberg::memory::MemoryCatalogBuilder::C = iceberg::memory::MemoryCatalog
 pub fn iceberg::memory::MemoryCatalogBuilder::load(self, name: impl core::convert::Into<alloc::string::String>, props: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>) -> impl core::future::future::Future<Output = iceberg::Result<Self::C>> + core::marker::Send
-pub fn iceberg::memory::MemoryCatalogBuilder::with_format_model_registry(self, registry: iceberg::formats::FormatModelRegistry) -> Self
 pub fn iceberg::memory::MemoryCatalogBuilder::with_kms_client_factory(self, kms_client_factory: alloc::sync::Arc<dyn iceberg::encryption::kms::KmsClientFactory>) -> Self
 pub fn iceberg::memory::MemoryCatalogBuilder::with_runtime(self, runtime: iceberg::Runtime) -> Self
 pub fn iceberg::memory::MemoryCatalogBuilder::with_storage_factory(self, storage_factory: alloc::sync::Arc<dyn iceberg::io::StorageFactory>) -> Self

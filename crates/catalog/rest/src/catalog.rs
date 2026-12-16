@@ -93,11 +93,6 @@ impl CatalogBuilder for RestCatalogBuilder {
         self
     }
 
-    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
-        self.inner = self.inner.with_format_model_registry(registry);
-        self
-    }
-
     fn load(
         self,
         name: impl Into<String>,
@@ -418,6 +413,10 @@ impl RestCatalog {
 /// behavior.
 #[async_trait]
 impl Catalog for RestCatalog {
+    fn format_model_registry(&self) -> &FormatModelRegistry {
+        self.inner.format_model_registry()
+    }
+
     async fn list_namespaces(
         &self,
         parent: Option<&NamespaceIdent>,
@@ -545,6 +544,11 @@ impl Debug for RestSessionCatalog {
 }
 
 impl RestSessionCatalog {
+    /// Returns the format registry shared by this catalog and its tables across sessions.
+    pub fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
     #[cfg(test)]
     async fn new(
         config: RestCatalogTestFixture,
@@ -1341,7 +1345,6 @@ pub struct RestSessionCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
-    format_model_registry: FormatModelRegistry,
 }
 
 impl RestSessionCatalogBuilder {
@@ -1428,12 +1431,6 @@ impl RestSessionCatalogBuilder {
         self
     }
 
-    /// Shares a file format registry with the tables returned by this session catalog.
-    pub fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
-        self.format_model_registry = registry;
-        self
-    }
-
     /// Creates a new session catalog instance.
     ///
     /// Completes the server configuration handshake and initializes authentication.
@@ -1479,7 +1476,7 @@ impl RestSessionCatalogBuilder {
                 client,
                 storage_factory: self.storage_factory,
                 runtime,
-                format_model_registry: self.format_model_registry,
+                format_model_registry: FormatModelRegistry::new(),
                 kms_client,
             })
         }

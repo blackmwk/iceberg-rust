@@ -51,7 +51,6 @@ pub struct MemoryCatalogBuilder {
     storage_factory: Option<Arc<dyn StorageFactory>>,
     kms_client_factory: Option<Arc<dyn KmsClientFactory>>,
     runtime: Option<Runtime>,
-    format_model_registry: FormatModelRegistry,
 }
 
 impl CatalogBuilder for MemoryCatalogBuilder {
@@ -69,11 +68,6 @@ impl CatalogBuilder for MemoryCatalogBuilder {
 
     fn with_runtime(mut self, runtime: Runtime) -> Self {
         self.runtime = Some(runtime);
-        self
-    }
-
-    fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
-        self.format_model_registry = registry;
         self
     }
 
@@ -101,7 +95,6 @@ impl CatalogBuilder for MemoryCatalogBuilder {
                 props,
                 self.storage_factory,
                 runtime,
-                self.format_model_registry,
                 kms_client,
             )
         }
@@ -143,7 +136,6 @@ impl MemoryCatalog {
         props: HashMap<String, String>,
         storage_factory: Option<Arc<dyn StorageFactory>>,
         runtime: Runtime,
-        format_model_registry: FormatModelRegistry,
         kms_client: Option<Arc<dyn KeyManagementClient>>,
     ) -> Result<Self> {
         // Use provided factory or default to MemoryStorageFactory
@@ -155,7 +147,7 @@ impl MemoryCatalog {
             file_io: FileIOBuilder::new(factory).with_props(props).build(),
             root_namespace_state: Mutex::new(NamespaceState::default()),
             runtime,
-            format_model_registry,
+            format_model_registry: FormatModelRegistry::new(),
             kms_client,
         })
     }
@@ -185,6 +177,10 @@ impl MemoryCatalog {
 
 #[async_trait]
 impl Catalog for MemoryCatalog {
+    fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
     /// List namespaces inside the catalog.
     async fn list_namespaces(
         &self,
