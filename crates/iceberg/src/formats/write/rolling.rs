@@ -17,28 +17,22 @@
 
 use std::future::Future;
 
-use super::{DataWriter, EqualityDeleteWriter, PositionDeleteWriter};
+use super::FileAppender;
 use crate::Result;
-use crate::spec::DataFile;
 
-/// Writes records or batches to a sequence of files with an approximate size target.
+/// Appends whole records or batches to a sequence of files with an approximate size target.
 ///
-/// Create one with [`DataWriter::rolling`], [`EqualityDeleteWriter::rolling`], or
-/// [`PositionDeleteWriter::rolling`]. The factory opens a single-file writer on
-/// demand. Use the same partition and content settings, a distinct output path,
-/// and fresh encryption material for each file.
-pub struct RollingFileAppender<W, F> {
+/// [`FileAppender::rolling`] calls the factory on the first write to each file.
+/// Use the same partition and content settings, a distinct output path, and
+/// fresh encryption material for each file.
+pub struct RollingFileAppender<W: FileAppender, F> {
     target_bytes: usize,
     open: F,
     current: Option<W>,
-    files: Vec<DataFile>,
+    files: Vec<W::Output>,
 }
 
-impl<W, F, Fut> RollingFileAppender<W, F>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<W>>,
-{
+impl<W: FileAppender, F> RollingFileAppender<W, F> {
     pub(super) fn new(target_bytes: usize, open: F) -> Self {
         Self {
             target_bytes,
@@ -48,100 +42,52 @@ where
         }
     }
 
-    async fn current_writer(&mut self) -> Result<&mut W> {
-        match self.current {
-            Some(ref mut writer) => Ok(writer),
-            None => Ok(self.current.insert((self.open)().await?)),
-        }
-    }
-
-    async fn roll_if_needed(
-        &mut self,
-        size: usize,
-        close: impl AsyncFnOnce(W) -> Result<DataFile>,
-    ) -> Result<()> {
-        if size >= self.target_bytes {
-            self.close_current(close).await?;
-        }
-        Ok(())
-    }
-
-    async fn close_current(
-        &mut self,
-        close: impl AsyncFnOnce(W) -> Result<DataFile>,
-    ) -> Result<()> {
+    async fn close_current(&mut self) -> Result<()> {
         if let Some(writer) = self.current.take() {
-            self.files.push(close(writer).await?);
+            self.files.push(writer.close().await?);
+        }
+        Ok(())
+    }
+}
+
+impl<W, F, Fut> FileAppender for RollingFileAppender<W, F>
+where
+    W: FileAppender,
+    W::Data: Sync,
+    F: FnMut() -> Fut + Send,
+    Fut: Future<Output = Result<W>> + Send,
+{
+    type Data = W::Data;
+    type Output = Vec<W::Output>;
+
+    async fn write(&mut self, data: &Self::Data) -> Result<()> {
+        let writer = match &mut self.current {
+            Some(writer) => writer,
+            None => self.current.insert((self.open)().await?),
+        };
+        writer.write(data).await?;
+        if writer.current_written_size() >= self.target_bytes {
+            self.close_current().await?;
         }
         Ok(())
     }
 
-    async fn finish(
-        mut self,
-        close: impl AsyncFnOnce(W) -> Result<DataFile>,
-    ) -> Result<Vec<DataFile>> {
-        self.close_current(close).await?;
+    fn current_row_num(&self) -> usize {
+        self.current
+            .as_ref()
+            .map_or(0, FileAppender::current_row_num)
+    }
+
+    fn current_written_size(&self) -> usize {
+        self.current
+            .as_ref()
+            .map_or(0, FileAppender::current_written_size)
+    }
+
+    /// Returns completed files in creation order, including the last partial file.
+    async fn close(mut self) -> Result<Self::Output> {
+        self.close_current().await?;
         Ok(self.files)
-    }
-}
-
-impl<D, F, Fut> RollingFileAppender<DataWriter<D>, F>
-where
-    D: Send + 'static,
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<DataWriter<D>>>,
-{
-    /// Appends a record or batch, closing the data file if it reaches the target.
-    pub async fn write(&mut self, data: &D) -> Result<()> {
-        let writer = self.current_writer().await?;
-        writer.write(data).await?;
-        let size = writer.current_written_size();
-        self.roll_if_needed(size, DataWriter::close).await
-    }
-
-    /// Finishes the last file and returns all data files in creation order.
-    pub async fn close(self) -> Result<Vec<DataFile>> {
-        self.finish(DataWriter::close).await
-    }
-}
-
-impl<D, F, Fut> RollingFileAppender<EqualityDeleteWriter<D>, F>
-where
-    D: Send + 'static,
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<EqualityDeleteWriter<D>>>,
-{
-    /// Appends a record or batch, closing the equality delete file if it reaches the target.
-    pub async fn write(&mut self, data: &D) -> Result<()> {
-        let writer = self.current_writer().await?;
-        writer.write(data).await?;
-        let size = writer.current_written_size();
-        self.roll_if_needed(size, EqualityDeleteWriter::close).await
-    }
-
-    /// Finishes the last file and returns all equality delete files in creation order.
-    pub async fn close(self) -> Result<Vec<DataFile>> {
-        self.finish(EqualityDeleteWriter::close).await
-    }
-}
-
-impl<D, F, Fut> RollingFileAppender<PositionDeleteWriter<D>, F>
-where
-    D: Send + 'static,
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<PositionDeleteWriter<D>>>,
-{
-    /// Appends a record or batch, closing the position delete file if it reaches the target.
-    pub async fn write(&mut self, data: &D) -> Result<()> {
-        let writer = self.current_writer().await?;
-        writer.write(data).await?;
-        let size = writer.current_written_size();
-        self.roll_if_needed(size, PositionDeleteWriter::close).await
-    }
-
-    /// Finishes the last file and returns all position delete files in creation order.
-    pub async fn close(self) -> Result<Vec<DataFile>> {
-        self.finish(PositionDeleteWriter::close).await
     }
 }
 
@@ -149,9 +95,9 @@ where
 mod tests {
     use std::sync::Arc;
 
-    use super::DataWriter;
-    use crate::formats::FormatModelRegistry;
+    use super::FileAppender;
     use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
+    use crate::formats::{DataWriter, FormatModelRegistry};
     use crate::io::FileIO;
     use crate::spec::{DataFileFormat, Schema};
     use crate::{Error, ErrorKind, Result};
@@ -180,9 +126,21 @@ mod tests {
             }
         });
 
+        assert_eq!(
+            (appender.current_row_num(), appender.current_written_size()),
+            (0, 0)
+        );
         appender.write(&CustomRow(10)).await?;
+        assert_eq!(
+            (appender.current_row_num(), appender.current_written_size()),
+            (1, 8)
+        );
         assert!(!file_io.exists(path).await?);
         appender.write(&CustomRow(20)).await?;
+        assert_eq!(
+            (appender.current_row_num(), appender.current_written_size()),
+            (0, 0)
+        );
         assert_eq!(file_io.new_input(path)?.read().await?, "10\n20");
         let err = appender.write(&CustomRow(30)).await.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Unexpected);

@@ -79,40 +79,56 @@ pub async fn ensure_output_writable(output_file: &OutputFile, overwrite: bool) -
     Ok(())
 }
 
-/// Writes records or batches to one physical file.
-pub trait FileAppender: Send + 'static {
+/// Appends records or batches and returns the resulting metadata on close.
+pub trait FileAppender: Send {
     /// In-memory record or batch accepted by this appender.
     type Data: Send + 'static;
+    /// Metadata returned by [`close`](Self::close).
+    type Output: Send;
+
+    /// Rolls over to a fresh appender after each file reaches the target size.
+    ///
+    /// The factory runs on the first write to each file. A roll never splits a
+    /// record or batch. Closing returns the outputs in creation order.
+    fn rolling<F, Fut>(target_bytes: usize, open: F) -> RollingFileAppender<Self, F>
+    where
+        Self: Sized,
+        Self::Data: Sync,
+        F: FnMut() -> Fut + Send,
+        Fut: Future<Output = Result<Self>> + Send,
+    {
+        RollingFileAppender::new(target_bytes, open)
+    }
 
     /// Appends a batch or record to the open file.
-    fn write(&mut self, data: &Self::Data) -> impl Future<Output = Result<()>> + Send;
+    fn write<'a>(&'a mut self, data: &'a Self::Data) -> impl Future<Output = Result<()>> + Send;
 
-    /// Number of rows written to this file so far.
+    /// Number of rows in the current file, or zero if no file is open.
     fn current_row_num(&self) -> usize;
 
-    /// Bytes buffered or flushed for this file so far.
+    /// Bytes buffered or flushed for the current file, or zero if no file is open.
     fn current_written_size(&self) -> usize;
 
-    /// Flushes and closes the file, returning its physical metadata and statistics.
-    fn close(self) -> impl Future<Output = Result<DataFileBuilder>> + Send;
+    /// Finishes writing and returns the metadata for the completed file or files.
+    fn close(self) -> impl Future<Output = Result<Self::Output>> + Send;
 }
 
-/// A [`FileAppender`] that accepts records or batches of its associated data type.
+/// Object-safe adapter for a physical appender that closes into a [`DataFileBuilder`].
 pub trait DynFileAppender: Send + 'static {
     /// In-memory record or batch type.
     type Data: Send + 'static;
 
     /// Appends a record or batch to the open file.
     fn write<'a>(&'a mut self, data: &'a Self::Data) -> BoxFuture<'a, Result<()>>;
-    /// Number of rows written to this file so far.
+    /// Number of rows in the current file, or zero if no file is open.
     fn current_row_num(&self) -> usize;
-    /// Bytes buffered or flushed for this file so far.
+    /// Bytes buffered or flushed for the current file, or zero if no file is open.
     fn current_written_size(&self) -> usize;
     /// Finalizes the file and returns its physical metadata and statistics.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>>;
 }
 
-impl<W: FileAppender> DynFileAppender for W {
+impl<W: FileAppender<Output = DataFileBuilder> + 'static> DynFileAppender for W {
     type Data = W::Data;
 
     fn write<'a>(&'a mut self, data: &'a W::Data) -> BoxFuture<'a, Result<()>> {
@@ -175,20 +191,37 @@ impl<S> WriterBuilderContext<S> {
     }
 }
 
-/// Opens a typed file appender for one output file.
+/// Opens typed file appenders for a format.
 pub trait FormatWriteBuilder: Send + Sync + 'static {
     /// In-memory record or batch type.
     type Data: Send + 'static;
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
     /// File appender returned by this builder.
-    type Writer: FileAppender<Data = Self::Data>;
+    type Writer: FileAppender<Data = Self::Data, Output = DataFileBuilder> + 'static;
 
     /// Opens the output file using the supplied options.
     fn build(
         &self,
         context: WriterBuilderContext<Self::Schema>,
     ) -> impl Future<Output = Result<Self::Writer>> + Send;
+
+    /// Creates a [`RollingFileAppender`] that builds each file from a fresh context.
+    fn build_rolling<F, Fut>(
+        &self,
+        target_bytes: usize,
+        mut next_context: F,
+    ) -> impl FileAppender<Data = Self::Data, Output = Vec<DataFileBuilder>>
+    where
+        Self::Data: Sync,
+        F: FnMut() -> Fut + Send,
+        Fut: Future<Output = Result<WriterBuilderContext<Self::Schema>>> + Send,
+    {
+        Self::Writer::rolling(target_bytes, move || {
+            let context = next_context();
+            async move { self.build(context.await?).await }
+        })
+    }
 }
 
 /// Fluent builder for creating a format-specific [`FileAppender`].

@@ -249,6 +249,7 @@ mod tests {
 
     use super::FormatModelRegistry;
     use crate::Catalog;
+    use crate::formats::FileAppender;
     use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
     use crate::io::FileIO;
     use crate::memory::tests::{create_table_with_namespace, new_memory_catalog};

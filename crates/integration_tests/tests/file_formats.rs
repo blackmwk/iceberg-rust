@@ -33,8 +33,9 @@ use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::encryption::{SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
 use iceberg::formats::{
-    DataWriter, EqualityDeleteWriter, FileReaderBuilder, FormatModel, FormatModelRegistry,
-    PositionDeleteWriter, ReaderBuilderContext,
+    DataWriter, EqualityDeleteWriter, FileAppender, FileReaderBuilder, FormatModel,
+    FormatModelRegistry, FormatWriteBuilder, PositionDeleteWriter, ReaderBuilderContext,
+    WriterBuilderContext,
 };
 use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
@@ -48,8 +49,8 @@ use iceberg::spec::{
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 use iceberg::writer::base_writer::position_delete_writer::position_delete_schema;
 use iceberg::{Catalog, CatalogBuilder, ErrorKind, NamespaceIdent, TableCreation};
-use iceberg_format_avro::AvroFormatModel;
-use iceberg_format_parquet::ParquetFormatModel;
+use iceberg_format_avro::{AvroFormatModel, AvroWriteBuilder};
+use iceberg_format_parquet::{ParquetFormatModel, ParquetWriteBuilder};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use rstest::rstest;
@@ -1229,6 +1230,46 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
         concat_batches(&expected_fallback_arrow, &fallback_batches).unwrap(),
         expected_fallback
     );
+}
+
+#[rstest]
+#[case::parquet(ParquetWriteBuilder, DataFileFormat::Parquet)]
+#[case::avro(AvroWriteBuilder, DataFileFormat::Avro)]
+#[tokio::test]
+async fn typed_builders_roll_physical_appenders_without_a_registry(
+    #[case] builder: impl FormatWriteBuilder<Data = RecordBatch, Schema = ArrowSchemaRef>,
+    #[case] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    let io = FileIO::new_with_memory();
+    let schema = simple_schema();
+    let paths = ["memory:///first", "memory:///second"];
+    let context = async |path: &'static str| {
+        let mut context = WriterBuilderContext::new(io.new_output(path)?);
+        context.schema = Some(schema.clone());
+        Ok(context)
+    };
+    let mut outputs = paths.into_iter();
+    let mut appender = builder.build_rolling(1, || context(outputs.next().unwrap()));
+    for id in [1, 2] {
+        appender
+            .write(&simple_batch(&schema, vec![id], vec![None]))
+            .await?;
+        assert_eq!(
+            (appender.current_row_num(), appender.current_written_size()),
+            (0, 0)
+        );
+    }
+    let files = appender.close().await?;
+    assert_eq!(files.len(), paths.len());
+    for (builder, path) in files.into_iter().zip(paths) {
+        let file = builder.build().unwrap();
+        assert_eq!(
+            (file.file_path(), file.file_format(), file.record_count()),
+            (path, format, 1)
+        );
+        assert!(io.exists(path).await?);
+    }
+    Ok(())
 }
 
 #[rstest]

@@ -209,6 +209,7 @@ impl AvroFileAppender {
 
 impl FileAppender for AvroFileAppender {
     type Data = RecordBatch;
+    type Output = DataFileBuilder;
 
     async fn write(&mut self, batch: &RecordBatch) -> Result<()> {
         if self.content == DataContentType::PositionDeletes {

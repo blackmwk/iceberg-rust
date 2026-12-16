@@ -25,7 +25,7 @@ use super::{
     ReaderBuilderContext, WriterBuilderContext,
 };
 use crate::io::OutputFile;
-use crate::spec::{DataContentType, DataFileFormat, Struct};
+use crate::spec::{DataContentType, DataFileBuilder, DataFileFormat, Struct};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CustomRow(pub(super) i64);
@@ -92,6 +92,7 @@ pub(super) struct CustomAppender {
 
 impl FileAppender for CustomAppender {
     type Data = CustomRow;
+    type Output = DataFileBuilder;
 
     async fn write(&mut self, data: &CustomRow) -> crate::Result<()> {
         self.rows.push(data.0);
@@ -106,7 +107,7 @@ impl FileAppender for CustomAppender {
         self.rows.len() * 8
     }
 
-    async fn close(self) -> crate::Result<crate::spec::DataFileBuilder> {
+    async fn close(self) -> crate::Result<DataFileBuilder> {
         let payload = self
             .rows
             .iter()
@@ -116,7 +117,7 @@ impl FileAppender for CustomAppender {
         let len = payload.len() as u64;
         let location = self.output_file.location().to_string();
         self.output_file.write(payload.into()).await?;
-        let mut b = crate::spec::DataFileBuilder::default();
+        let mut b = DataFileBuilder::default();
         b.content(DataContentType::Data)
             .file_path(location)
             .file_format(DataFileFormat::Orc)

@@ -156,6 +156,7 @@ pub struct ParquetFileAppender {
 
 impl FileAppender for ParquetFileAppender {
     type Data = RecordBatch;
+    type Output = DataFileBuilder;
 
     async fn write(&mut self, batch: &RecordBatch) -> Result<()> {
         if self.content == DataContentType::PositionDeletes {

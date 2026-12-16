@@ -18,8 +18,7 @@
 use std::fmt;
 
 use super::{
-    ContentMetadata, DynFileAppender, ModelWriteBuilder, RollingFileAppender,
-    resolve_partition_metadata,
+    ContentMetadata, DynFileAppender, FileAppender, ModelWriteBuilder, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -201,33 +200,27 @@ impl<D: Send + 'static> fmt::Debug for EqualityDeleteWriter<D> {
     }
 }
 
-impl<D: Send + 'static> EqualityDeleteWriter<D> {
-    /// Creates a [`RollingFileAppender`] that calls `open` for each new equality delete file.
-    pub fn rolling<F, Fut>(target_bytes: usize, open: F) -> RollingFileAppender<Self, F>
-    where
-        F: FnMut() -> Fut,
-        Fut: Future<Output = Result<Self>>,
-    {
-        RollingFileAppender::new(target_bytes, open)
-    }
+impl<D: Send + 'static> FileAppender for EqualityDeleteWriter<D> {
+    type Data = D;
+    type Output = DataFile;
 
     /// Appends a batch or record of equality deletes.
-    pub async fn write(&mut self, data: &D) -> Result<()> {
-        self.appender.write(data).await
+    fn write<'a>(&'a mut self, data: &'a D) -> impl Future<Output = Result<()>> + Send {
+        self.appender.write(data)
     }
 
     /// Number of rows written so far.
-    pub fn current_row_num(&self) -> usize {
+    fn current_row_num(&self) -> usize {
         self.appender.current_row_num()
     }
 
     /// Bytes buffered or flushed so far.
-    pub fn current_written_size(&self) -> usize {
+    fn current_written_size(&self) -> usize {
         self.appender.current_written_size()
     }
 
     /// Closes the file and returns the finalized equality-delete [`DataFile`].
-    pub async fn close(self) -> Result<DataFile> {
+    async fn close(self) -> Result<DataFile> {
         let mut builder = self.appender.close().await?;
         builder
             .content(DataContentType::EqualityDeletes)

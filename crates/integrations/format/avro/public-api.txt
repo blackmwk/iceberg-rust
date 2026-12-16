@@ -2,6 +2,7 @@ pub mod iceberg_format_avro
 pub struct iceberg_format_avro::AvroFileAppender
 impl iceberg::formats::write::FileAppender for iceberg_format_avro::AvroFileAppender
 pub type iceberg_format_avro::AvroFileAppender::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg_format_avro::AvroFileAppender::Output = iceberg::spec::manifest::data_file::DataFileBuilder
 pub async fn iceberg_format_avro::AvroFileAppender::close(self) -> iceberg::error::Result<iceberg::spec::manifest::data_file::DataFileBuilder>
 pub fn iceberg_format_avro::AvroFileAppender::current_row_num(&self) -> usize
 pub fn iceberg_format_avro::AvroFileAppender::current_written_size(&self) -> usize
