@@ -16,9 +16,13 @@
 // under the License.
 
 use std::fmt;
+use std::sync::Arc;
 
+use super::content::validate_key;
+use super::rolling::RollingFiles;
 use super::{
-    ContentMetadata, DynFileAppender, FileAppender, ModelWriteBuilder, resolve_partition_metadata,
+    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DynFileAppender,
+    FileAppender, ModelWriteBuilder, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -27,10 +31,9 @@ use crate::metadata_columns::RESERVED_FIELD_ID_DELETE_FILE_PATH;
 use crate::spec::{
     DataContentType, DataFile, PartitionKey, PartitionSpec, PrimitiveLiteral, Struct,
 };
-use crate::writer::IcebergWriterBuilder;
 use crate::writer::base_writer::position_delete_writer::position_delete_schema;
 
-/// Builder for creating a single-file [`PositionDeleteWriter`].
+/// Builder for creating a single-file [`PositionDeleteFileAppender`].
 pub struct PositionDeleteWriteBuilder<D, S = ()> {
     model_builder: ModelWriteBuilder<D, S>,
     spec: Option<PartitionSpec>,
@@ -57,29 +60,6 @@ where
             spec: None,
             partition: None,
         }
-    }
-
-    /// Creates a rolling writer builder for fanout or clustered writes.
-    ///
-    /// `next` receives the partition key (or `None` for unpartitioned writes)
-    /// and supplies a fresh builder with a distinct path for each file.
-    /// The routing key overrides the builder's partition spec and values.
-    pub fn partitioned(
-        target_bytes: usize,
-        next: impl Fn(Option<&PartitionKey>) -> Result<Self> + Send + Sync + 'static,
-    ) -> impl IcebergWriterBuilder<D>
-    where
-        D: Sync,
-    {
-        super::partitioned::builder(target_bytes, next, |builder, key| {
-            match key {
-                Some(key) => builder
-                    .spec(key.spec().clone())
-                    .partition(key.data().clone()),
-                None => builder,
-            }
-            .build()
-        })
     }
 
     /// Sets the partition spec for the output [`DataFile`].
@@ -152,32 +132,32 @@ where
         self
     }
 
-    /// Validates configuration and builds the [`PositionDeleteWriter`].
-    pub async fn build(self) -> Result<PositionDeleteWriter<D>> {
+    /// Validates configuration and builds the [`PositionDeleteFileAppender`].
+    pub async fn build(self) -> Result<PositionDeleteFileAppender<D>> {
         let metadata = resolve_partition_metadata(self.spec, self.partition, None)?;
         let appender = self
             .model_builder
             .meta("delete-type", "position")
             .build()
             .await?;
-        Ok(PositionDeleteWriter { appender, metadata })
+        Ok(PositionDeleteFileAppender { appender, metadata })
     }
 }
 
 /// Single-file writer producing an Iceberg [`DataFile`] with [`DataContentType::PositionDeletes`].
-pub struct PositionDeleteWriter<D: Send + 'static> {
+pub struct PositionDeleteFileAppender<D: Send + 'static> {
     appender: Box<dyn DynFileAppender<Data = D>>,
     metadata: ContentMetadata,
 }
 
-impl<D: Send + 'static> fmt::Debug for PositionDeleteWriter<D> {
+impl<D: Send + 'static> fmt::Debug for PositionDeleteFileAppender<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PositionDeleteWriter")
+        f.debug_struct("PositionDeleteFileAppender")
             .finish_non_exhaustive()
     }
 }
 
-impl<D: Send + 'static> FileAppender for PositionDeleteWriter<D> {
+impl<D: Send + 'static> FileAppender for PositionDeleteFileAppender<D> {
     type Data = D;
     type Output = DataFile;
 
@@ -222,5 +202,66 @@ impl<D: Send + 'static> FileAppender for PositionDeleteWriter<D> {
         };
         data_file.referenced_data_file = referenced;
         Ok(data_file)
+    }
+}
+
+/// Builds a position delete writer for each requested partition.
+pub struct PositionDeleteWriterBuilder<D, S = ()> {
+    config: Arc<ContentWriterConfig<D, S>>,
+}
+
+impl<D, S> PositionDeleteWriterBuilder<D, S> {
+    /// Configures position delete files for this write.
+    pub fn new(config: ContentWriterConfig<D, S>) -> Self {
+        Self {
+            config: Arc::new(config),
+        }
+    }
+}
+
+impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
+    for PositionDeleteWriterBuilder<D, S>
+{
+    type Writer = PositionDeleteWriter<D, S>;
+
+    async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
+        validate_key(partition.as_ref())?;
+        Ok(PositionDeleteWriter {
+            config: self.config.clone(),
+            partition,
+            files: RollingFiles::new(self.config.target_bytes),
+        })
+    }
+}
+
+/// Writes position delete files for one partition.
+pub struct PositionDeleteWriter<D: Send + 'static, S = ()> {
+    config: Arc<ContentWriterConfig<D, S>>,
+    partition: Option<PartitionKey>,
+    files: RollingFiles<PositionDeleteFileAppender<D>>,
+}
+
+impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriter
+    for PositionDeleteWriter<D, S>
+{
+    type Data = D;
+
+    async fn write(&mut self, data: &D) -> Result<()> {
+        self.files
+            .write(data, || async {
+                let model = self.config.next_file(self.partition.as_ref())?;
+                let mut builder = PositionDeleteWriteBuilder::new(model);
+                if let Some(key) = &self.partition {
+                    builder = builder
+                        .spec(key.spec().clone())
+                        .partition(key.data().clone());
+                }
+                builder.build().await
+            })
+            .await
+    }
+
+    async fn close(self) -> Result<Vec<DataFile>> {
+        self.files.close().await
     }
 }

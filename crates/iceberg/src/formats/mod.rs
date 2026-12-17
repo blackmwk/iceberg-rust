@@ -41,8 +41,11 @@ pub use read::{
 };
 pub use registry::FormatModelRegistry;
 pub use write::{
-    DataWriteBuilder, DataWriter, EqualityDeleteWriteBuilder, EqualityDeleteWriter, FileAppender,
-    FormatWriteBuilder, ModelWriteBuilder, PositionDeleteWriteBuilder, PositionDeleteWriter,
-    RollingFileAppender, WriterBuilderContext, ensure_output_writable,
+    ClusteredWriter, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DataFileAppender,
+    DataWriteBuilder, DataWriter, DataWriterBuilder, EqualityDeleteFileAppender,
+    EqualityDeleteWriteBuilder, EqualityDeleteWriter, EqualityDeleteWriterBuilder, FanoutWriter,
+    FileAppender, FormatWriteBuilder, ModelWriteBuilder, PartitionedWriter,
+    PositionDeleteFileAppender, PositionDeleteWriteBuilder, PositionDeleteWriter,
+    PositionDeleteWriterBuilder, RollingFileAppender, WriterBuilderContext, ensure_output_writable,
     resolve_encryption_key_metadata,
 };

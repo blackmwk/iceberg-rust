@@ -44,8 +44,9 @@ where
     <O as IntoIterator>::Item: Clone,
 {
     inner_builder: B,
-    current: Option<((i32, Struct), B::R)>,
-    closed_partitions: HashSet<(i32, Struct)>,
+    current_writer: Option<B::R>,
+    current_partition: Option<Struct>,
+    closed_partitions: HashSet<Struct>,
     output: Vec<<O as IntoIterator>::Item>,
     _phantom: PhantomData<I>,
 }
@@ -61,7 +62,8 @@ where
     pub fn new(inner_builder: B) -> Self {
         Self {
             inner_builder,
-            current: None,
+            current_writer: None,
+            current_partition: None,
             closed_partitions: HashSet::new(),
             output: Vec::new(),
             _phantom: PhantomData,
@@ -70,9 +72,13 @@ where
 
     /// Closes the current writer if it exists, flushes the written data to output, and record closed partition.
     async fn close_current_writer(&mut self) -> Result<()> {
-        if let Some((partition, mut writer)) = self.current.take() {
+        if let Some(mut writer) = self.current_writer.take() {
             self.output.extend(writer.close().await?);
-            self.closed_partitions.insert(partition);
+
+            // Add the current partition to the set of closed partitions
+            if let Some(current_partition) = self.current_partition.take() {
+                self.closed_partitions.insert(current_partition);
+            }
         }
 
         Ok(())
@@ -88,16 +94,10 @@ where
     <O as IntoIterator>::Item: Send + Clone,
 {
     async fn write(&mut self, partition_key: PartitionKey, input: I) -> Result<()> {
-        let spec_id = partition_key.spec().spec_id();
-        if let Some(((id, values), writer)) = &mut self.current
-            && *id == spec_id
-            && values == partition_key.data()
-        {
-            return writer.write(input).await;
-        }
+        let partition_value = partition_key.data();
 
-        let partition = (spec_id, partition_key.data().clone());
-        if self.closed_partitions.contains(&partition) {
+        // Check if this partition has been closed already
+        if self.closed_partitions.contains(partition_value) {
             return Err(Error::new(
                 ErrorKind::Unexpected,
                 format!(
@@ -106,10 +106,30 @@ where
             ));
         }
 
-        self.close_current_writer().await?;
-        let writer = self.inner_builder.build(Some(partition_key)).await?;
-        let (_, writer) = self.current.insert((partition, writer));
-        writer.write(input).await
+        // Check if we need to switch to a new partition
+        let need_new_writer = match &self.current_partition {
+            Some(current) => current != partition_value,
+            None => true,
+        };
+
+        if need_new_writer {
+            self.close_current_writer().await?;
+
+            // Create a new writer for the new partition
+            self.current_writer = Some(
+                self.inner_builder
+                    .build(Some(partition_key.clone()))
+                    .await?,
+            );
+            self.current_partition = Some(partition_value.clone());
+        }
+
+        // do write
+        self.current_writer
+            .as_mut()
+            .expect("Writer should be initialized")
+            .write(input)
+            .await
     }
 
     async fn close(mut self) -> Result<O> {

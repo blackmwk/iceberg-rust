@@ -16,9 +16,13 @@
 // under the License.
 
 use std::fmt;
+use std::sync::Arc;
 
+use super::content::validate_key;
+use super::rolling::RollingFiles;
 use super::{
-    ContentMetadata, DynFileAppender, FileAppender, ModelWriteBuilder, resolve_partition_metadata,
+    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DynFileAppender,
+    FileAppender, ModelWriteBuilder, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -27,10 +31,9 @@ use crate::spec::{
     DataContentType, DataFile, PartitionKey, PartitionSpec, PrimitiveType, Schema, SchemaRef,
     SortOrder, Struct, Type,
 };
-use crate::writer::IcebergWriterBuilder;
 use crate::writer::base_writer::equality_delete_writer::validate_equality_ids;
 
-/// Builder for creating a single-file [`EqualityDeleteWriter`].
+/// Builder for creating a single-file [`EqualityDeleteFileAppender`].
 pub struct EqualityDeleteWriteBuilder<D, S = ()> {
     model_builder: ModelWriteBuilder<D, S>,
     schema: Option<SchemaRef>,
@@ -80,29 +83,6 @@ where
     pub fn equality_field_ids(mut self, field_ids: impl IntoIterator<Item = i32>) -> Self {
         self.equality_field_ids = Some(field_ids.into_iter().collect());
         self
-    }
-
-    /// Creates a rolling writer builder for fanout or clustered writes.
-    ///
-    /// `next` receives the partition key (or `None` for unpartitioned writes)
-    /// and supplies a fresh builder with a distinct path for each file.
-    /// The routing key overrides the builder's partition spec and values.
-    pub fn partitioned(
-        target_bytes: usize,
-        next: impl Fn(Option<&PartitionKey>) -> Result<Self> + Send + Sync + 'static,
-    ) -> impl IcebergWriterBuilder<D>
-    where
-        D: Sync,
-    {
-        super::partitioned::builder(target_bytes, next, |builder, key| {
-            match key {
-                Some(key) => builder
-                    .spec(key.spec().clone())
-                    .partition(key.data().clone()),
-                None => builder,
-            }
-            .build()
-        })
     }
 
     /// Sets the partition spec for the output [`DataFile`].
@@ -181,8 +161,8 @@ where
         self
     }
 
-    /// Validates configuration and builds the [`EqualityDeleteWriter`].
-    pub async fn build(self) -> Result<EqualityDeleteWriter<D>> {
+    /// Validates configuration and builds the [`EqualityDeleteFileAppender`].
+    pub async fn build(self) -> Result<EqualityDeleteFileAppender<D>> {
         let schema = self
             .schema
             .ok_or_else(|| invalid_data!("Schema must be set for EqualityDeleteWriteBuilder"))?;
@@ -202,7 +182,7 @@ where
             .meta("delete-field-ids", ids_str)
             .build()
             .await?;
-        Ok(EqualityDeleteWriter {
+        Ok(EqualityDeleteFileAppender {
             appender,
             metadata,
             equality_field_ids,
@@ -211,20 +191,20 @@ where
 }
 
 /// Single-file writer producing an Iceberg [`DataFile`] with [`DataContentType::EqualityDeletes`].
-pub struct EqualityDeleteWriter<D: Send + 'static> {
+pub struct EqualityDeleteFileAppender<D: Send + 'static> {
     appender: Box<dyn DynFileAppender<Data = D>>,
     metadata: ContentMetadata,
     equality_field_ids: Vec<i32>,
 }
 
-impl<D: Send + 'static> fmt::Debug for EqualityDeleteWriter<D> {
+impl<D: Send + 'static> fmt::Debug for EqualityDeleteFileAppender<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EqualityDeleteWriter")
+        f.debug_struct("EqualityDeleteFileAppender")
             .finish_non_exhaustive()
     }
 }
 
-impl<D: Send + 'static> FileAppender for EqualityDeleteWriter<D> {
+impl<D: Send + 'static> FileAppender for EqualityDeleteFileAppender<D> {
     type Data = D;
     type Output = DataFile;
 
@@ -324,5 +304,94 @@ fn collect_all_field_ids(field: &crate::spec::NestedFieldRef, ids: &mut Vec<i32>
             collect_all_field_ids(&map.value_field, ids);
         }
         Type::Primitive(_) | Type::Variant(_) => {}
+    }
+}
+
+/// Builds an equality delete writer for each requested partition.
+pub struct EqualityDeleteWriterBuilder<D, S = ()> {
+    config: Arc<ContentWriterConfig<D, S>>,
+    schema: SchemaRef,
+    sort_order: Option<SortOrder>,
+    equality_ids: Vec<i32>,
+}
+
+impl<D, S> EqualityDeleteWriterBuilder<D, S> {
+    /// Configures equality delete files for this write.
+    pub fn new(
+        config: ContentWriterConfig<D, S>,
+        schema: SchemaRef,
+        equality_ids: impl IntoIterator<Item = i32>,
+    ) -> Self {
+        Self {
+            config: Arc::new(config),
+            schema,
+            sort_order: None,
+            equality_ids: equality_ids.into_iter().collect(),
+        }
+    }
+
+    /// Records the sort order on each completed file.
+    pub fn sort_order(mut self, sort_order: SortOrder) -> Self {
+        self.sort_order = Some(sort_order);
+        self
+    }
+}
+
+impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
+    for EqualityDeleteWriterBuilder<D, S>
+{
+    type Writer = EqualityDeleteWriter<D, S>;
+
+    async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
+        validate_key(partition.as_ref())?;
+        validate_equality_field_types(&self.equality_ids, &self.schema)?;
+        Ok(EqualityDeleteWriter {
+            config: self.config.clone(),
+            schema: self.schema.clone(),
+            sort_order: self.sort_order.clone(),
+            equality_ids: self.equality_ids.clone(),
+            partition,
+            files: RollingFiles::new(self.config.target_bytes),
+        })
+    }
+}
+
+/// Writes equality delete files for one partition.
+pub struct EqualityDeleteWriter<D: Send + 'static, S = ()> {
+    config: Arc<ContentWriterConfig<D, S>>,
+    schema: SchemaRef,
+    sort_order: Option<SortOrder>,
+    equality_ids: Vec<i32>,
+    partition: Option<PartitionKey>,
+    files: RollingFiles<EqualityDeleteFileAppender<D>>,
+}
+
+impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriter
+    for EqualityDeleteWriter<D, S>
+{
+    type Data = D;
+
+    async fn write(&mut self, data: &D) -> Result<()> {
+        self.files
+            .write(data, || async {
+                let model = self.config.next_file(self.partition.as_ref())?;
+                let mut builder = EqualityDeleteWriteBuilder::new(model)
+                    .schema(self.schema.clone())
+                    .equality_field_ids(self.equality_ids.iter().copied());
+                if let Some(key) = &self.partition {
+                    builder = builder
+                        .spec(key.spec().clone())
+                        .partition(key.data().clone());
+                }
+                if let Some(order) = &self.sort_order {
+                    builder = builder.sort_order(order.clone());
+                }
+                builder.build().await
+            })
+            .await
+    }
+
+    async fn close(self) -> Result<Vec<DataFile>> {
+        self.files.close().await
     }
 }

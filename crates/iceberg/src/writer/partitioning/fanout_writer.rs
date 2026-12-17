@@ -22,10 +22,10 @@ use std::marker::PhantomData;
 
 use async_trait::async_trait;
 
-use crate::Result;
 use crate::spec::{PartitionKey, Struct};
 use crate::writer::partitioning::PartitioningWriter;
 use crate::writer::{DefaultInput, DefaultOutput, IcebergWriter, IcebergWriterBuilder};
+use crate::{Error, ErrorKind, Result};
 
 /// A writer that can write data to multiple partitions simultaneously.
 ///
@@ -46,7 +46,7 @@ where
     <O as IntoIterator>::Item: Clone,
 {
     inner_builder: B,
-    partition_writers: HashMap<i32, HashMap<Struct, B::R>>,
+    partition_writers: HashMap<Struct, B::R>,
     output: Vec<<O as IntoIterator>::Item>,
     _phantom: PhantomData<I>,
 }
@@ -67,6 +67,27 @@ where
             _phantom: PhantomData,
         }
     }
+
+    /// Get or create a writer for the specified partition.
+    async fn get_or_create_writer(&mut self, partition_key: &PartitionKey) -> Result<&mut B::R> {
+        if !self.partition_writers.contains_key(partition_key.data()) {
+            let writer = self
+                .inner_builder
+                .build(Some(partition_key.clone()))
+                .await?;
+            self.partition_writers
+                .insert(partition_key.data().clone(), writer);
+        }
+
+        self.partition_writers
+            .get_mut(partition_key.data())
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Unexpected,
+                    "Failed to get partition writer after creation",
+                )
+            })
+    }
 }
 
 #[async_trait]
@@ -78,30 +99,13 @@ where
     <O as IntoIterator>::Item: Send + Clone,
 {
     async fn write(&mut self, partition_key: PartitionKey, input: I) -> Result<()> {
-        let writers = self
-            .partition_writers
-            .entry(partition_key.spec().spec_id())
-            .or_default();
-        if let Some(writer) = writers.get_mut(partition_key.data()) {
-            return writer.write(input).await;
-        }
-
-        let partition = partition_key.data().clone();
-        let writer = self.inner_builder.build(Some(partition_key)).await?;
-        writers
-            .entry(partition)
-            .or_insert(writer)
-            .write(input)
-            .await
+        let writer = self.get_or_create_writer(&partition_key).await?;
+        writer.write(input).await
     }
 
     async fn close(mut self) -> Result<O> {
         // Close all partition writers
-        for mut writer in self
-            .partition_writers
-            .into_values()
-            .flat_map(HashMap::into_values)
-        {
+        for (_, mut writer) in self.partition_writers {
             self.output.extend(writer.close().await?);
         }
 

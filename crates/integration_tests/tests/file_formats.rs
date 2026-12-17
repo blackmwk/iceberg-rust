@@ -30,12 +30,13 @@ use arrow_schema::{DataType, Field, Schema as ArrowSchema, SchemaRef as ArrowSch
 use arrow_select::concat::concat_batches;
 use futures::TryStreamExt;
 use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
-use iceberg::encryption::{SecureKey, StandardKeyMetadata};
+use iceberg::encryption::{AesKeySize, SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
 use iceberg::formats::{
-    DataWriteBuilder, DataWriter, EqualityDeleteWriteBuilder, EqualityDeleteWriter, FileAppender,
-    FileReaderBuilder, FormatModel, FormatModelRegistry, FormatWriteBuilder,
-    PositionDeleteWriteBuilder, PositionDeleteWriter, ReaderBuilderContext, WriterBuilderContext,
+    ClusteredWriter, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DataWriterBuilder,
+    EqualityDeleteWriterBuilder, FanoutWriter, FileAppender, FileReaderBuilder, FormatModel,
+    FormatModelRegistry, FormatWriteBuilder, PartitionedWriter, PositionDeleteWriterBuilder,
+    ReaderBuilderContext, WriterBuilderContext,
 };
 use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
@@ -49,11 +50,8 @@ use iceberg::spec::{
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 use iceberg::writer::base_writer::position_delete_writer::position_delete_schema;
 use iceberg::writer::file_writer::location_generator::{
-    DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
+    DefaultFileNameGenerator, DefaultLocationGenerator,
 };
-use iceberg::writer::partitioning::PartitioningWriter;
-use iceberg::writer::partitioning::clustered_writer::ClusteredWriter;
-use iceberg::writer::partitioning::fanout_writer::FanoutWriter;
 use iceberg::{Catalog, CatalogBuilder, ErrorKind, NamespaceIdent, TableCreation};
 use iceberg_format_avro::{AvroFormatModel, AvroWriteBuilder};
 use iceberg_format_parquet::{ParquetFormatModel, ParquetWriteBuilder};
@@ -1278,6 +1276,20 @@ async fn typed_builders_roll_physical_appenders_without_a_registry(
     Ok(())
 }
 
+fn content_config(
+    registry: &FormatModelRegistry,
+    io: &FileIO,
+    format: DataFileFormat,
+    directory: &str,
+) -> iceberg::Result<ContentWriterConfig<RecordBatch, ArrowSchemaRef>> {
+    Ok(ContentWriterConfig::new(
+        registry.model(format)?,
+        io.clone(),
+        DefaultLocationGenerator::with_data_location(format!("memory:///{directory}")),
+        DefaultFileNameGenerator::new("part".into(), None, format),
+    ))
+}
+
 fn partition_key(schema: &SchemaRef, id: i32) -> iceberg::Result<PartitionKey> {
     let spec = PartitionSpec::builder(schema.clone())
         .with_spec_id(3)
@@ -1302,22 +1314,19 @@ async fn fanout_routes_interleaved_batches_to_partition_files(
     let io = FileIO::new_with_memory();
     let registry = format_registry();
     let schema = simple_schema();
-    let locations = DefaultLocationGenerator::with_data_location("memory:///data".into());
-    let names = DefaultFileNameGenerator::new("part".into(), None, format);
-    let files = io.clone();
-    let models = registry.clone();
-    let builder = DataWriteBuilder::partitioned(target, move |key| {
-        let path = locations.generate_location(key, &names.generate_file_name());
-        Ok(models
-            .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, files.new_output(path)?)?
-            .schema(key.unwrap().schema().clone()))
-    });
+    let config = content_config(&registry, &io, format, "data")?
+        .target_file_size(target)
+        .metadata(HashMap::from([(
+            "source".to_string(),
+            "fanout".to_string(),
+        )]));
+    let builder = DataWriterBuilder::new(config, schema.clone());
     let mut writer = FanoutWriter::new(builder);
     for (id, name) in [(1, "a"), (2, "b"), (1, "c")] {
         writer
             .write(
-                partition_key(&schema, id)?,
-                simple_batch(&schema, vec![id], vec![Some(name)]),
+                &partition_key(&schema, id)?,
+                &simple_batch(&schema, vec![id], vec![Some(name)]),
             )
             .await?;
     }
@@ -1326,6 +1335,12 @@ async fn fanout_routes_interleaved_batches_to_partition_files(
     output.sort_by(|a, b| a.file_path().cmp(b.file_path()));
     let mut rows = vec![];
     for file in output {
+        assert_eq!(
+            read_metadata_value(&io, format, file.file_path(), "source")
+                .await
+                .as_deref(),
+            Some("fanout")
+        );
         let reader = registry
             .read_builder::<RecordBatch, ArrowSchemaRef>(format, io.new_input(file.file_path())?)?
             .build()
@@ -1362,39 +1377,23 @@ async fn clustered_delete_writers_preserve_partition_and_delete_metadata(
     let io = FileIO::new_with_memory();
     let registry = format_registry();
     let schema = simple_schema();
-    let files = io.clone();
-    let models = registry.clone();
-    let mut equality = ClusteredWriter::new(EqualityDeleteWriteBuilder::partitioned(
-        usize::MAX,
-        move |key| {
-            let key = key.unwrap();
-            let output =
-                files.new_output(format!("memory:///eq/{}/del.{format}", key.to_path()))?;
-            Ok(models
-                .equality_delete_write_builder::<RecordBatch, ArrowSchemaRef>(format, output)?
-                .schema(key.schema().clone())
-                .equality_field_ids([1]))
-        },
+    let mut equality = ClusteredWriter::new(EqualityDeleteWriterBuilder::new(
+        content_config(&registry, &io, format, "eq")?,
+        schema.clone(),
+        [1],
     ));
-    let mut position = ClusteredWriter::new(PositionDeleteWriteBuilder::partitioned(
-        usize::MAX,
-        move |key| {
-            let output = io.new_output(format!(
-                "memory:///pos/{}/del.{format}",
-                key.unwrap().to_path()
-            ))?;
-            registry.position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(format, output)
-        },
-    ));
+    let mut position = ClusteredWriter::new(PositionDeleteWriterBuilder::new(content_config(
+        &registry, &io, format, "pos",
+    )?));
     for id in [1, 2] {
         let key = partition_key(&schema, id)?;
         equality
-            .write(key.clone(), simple_batch(&schema, vec![id], vec![None]))
+            .write(&key, &simple_batch(&schema, vec![id], vec![None]))
             .await?;
         position
             .write(
-                key,
-                RecordBatch::try_new(position_delete_arrow_schema(), vec![
+                &key,
+                &RecordBatch::try_new(position_delete_arrow_schema(), vec![
                     Arc::new(StringArray::from(vec![format!("memory:///data/{id}")])),
                     Arc::new(Int64Array::from(vec![0i64])),
                 ])?,
@@ -1440,30 +1439,17 @@ async fn rolling_data_files_preserve_partition_keys_and_rows(
         simple_batch(&schema, vec![42], vec![Some("c")]),
     ];
 
-    let open = async |id: u8| {
-        let output = file_io.new_output(format!("memory:///data/{id}.{format}"))?;
-        registry
-            .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, output)?
-            .schema(schema.clone())
-            .spec(spec.clone())
-            .partition(partition.clone())
-            .key_metadata(StandardKeyMetadata::try_new(&[id; 16])?)
-            .build()
-            .await
-    };
-    let mut opened = 0;
-    let mut appender = DataWriter::rolling(target_bytes, || {
-        opened += 1;
-        open(opened)
-    });
+    let config = content_config(&registry, &file_io, format, "data")?
+        .target_file_size(target_bytes)
+        .encryption(AesKeySize::Bits128);
+    let builder = DataWriterBuilder::new(config, schema.clone());
+    let key = PartitionKey::new(spec, schema.clone(), partition.clone());
+    let mut writer = builder.build(Some(key)).await?;
     for batch in &batches[..writes] {
-        appender.write(batch).await?;
+        writer.write(batch).await?;
     }
-    let files = appender.close().await?;
-    assert_eq!(
-        (files.len(), usize::from(opened)),
-        (expected_files, expected_files)
-    );
+    let files = writer.close().await?;
+    assert_eq!(files.len(), expected_files);
     if let [first, second] = files.as_slice() {
         assert_ne!(first.key_metadata(), second.key_metadata());
     }
@@ -1471,7 +1457,7 @@ async fn rolling_data_files_preserve_partition_keys_and_rows(
     for (i, file) in files.iter().enumerate() {
         assert_eq!(
             file.file_path(),
-            format!("memory:///data/{}.{format}", i + 1)
+            format!("memory:///data/id_part=42/part-{i:05}.{format}")
         );
         assert_eq!(file.partition(), &partition);
         assert_eq!(file.file_format(), format);
@@ -1513,31 +1499,18 @@ async fn rolling_deletes_finalize_ids_and_references_per_file(
     let file_io = FileIO::new_with_memory();
     let registry = format_registry();
     let schema = simple_schema();
-    let mut eq_paths = (0..expected_files).map(|i| format!("memory:///eq/{i}.{format}"));
-    let mut pos_paths = (0..expected_files).map(|i| format!("memory:///pos/{i}.{format}"));
-    let open_eq = async |path: String| {
-        registry
-            .equality_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
-                format,
-                file_io.new_output(path)?,
-            )?
-            .schema(schema.clone())
-            .equality_field_ids([1])
-            .build()
-            .await
-    };
-    let open_pos = async |path: String| {
-        registry
-            .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
-                format,
-                file_io.new_output(path)?,
-            )?
-            .build()
-            .await
-    };
-    let mut eq = EqualityDeleteWriter::rolling(target_bytes, || open_eq(eq_paths.next().unwrap()));
-    let mut pos =
-        PositionDeleteWriter::rolling(target_bytes, || open_pos(pos_paths.next().unwrap()));
+    let mut eq = EqualityDeleteWriterBuilder::new(
+        content_config(&registry, &file_io, format, "eq")?.target_file_size(target_bytes),
+        schema.clone(),
+        [1],
+    )
+    .build(None)
+    .await?;
+    let mut pos = PositionDeleteWriterBuilder::new(
+        content_config(&registry, &file_io, format, "pos")?.target_file_size(target_bytes),
+    )
+    .build(None)
+    .await?;
     let paths = ["memory:///data/a", "memory:///data/b"];
     for (i, path) in paths[..writes].iter().enumerate() {
         eq.write(&simple_batch(&schema, vec![i as i32], vec![None]))
@@ -1576,15 +1549,10 @@ async fn rolling_writer_keeps_buffered_rows_after_rejecting_a_batch(
 ) -> iceberg::Result<()> {
     let file_io = FileIO::new_with_memory();
     let registry = format_registry();
-    let mut writer = PositionDeleteWriter::rolling(usize::MAX, || async {
-        registry
-            .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
-                format,
-                file_io.new_output("memory:///pos/deletes")?,
-            )?
-            .build()
-            .await
-    });
+    let mut writer =
+        PositionDeleteWriterBuilder::new(content_config(&registry, &file_io, format, "pos")?)
+            .build(None)
+            .await?;
     let valid = RecordBatch::try_new(position_delete_arrow_schema(), vec![
         Arc::new(StringArray::from(vec!["memory:///data/a"])),
         Arc::new(Int64Array::from(vec![0i64])),

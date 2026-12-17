@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod content;
 mod data;
 mod equality_delete;
 mod partitioned;
@@ -24,11 +25,19 @@ mod rolling;
 use std::collections::HashMap;
 use std::fmt;
 
-pub use data::{DataWriteBuilder, DataWriter};
-pub use equality_delete::{EqualityDeleteWriteBuilder, EqualityDeleteWriter};
+pub use content::{ContentWriter, ContentWriterBuilder, ContentWriterConfig};
+pub use data::{DataFileAppender, DataWriteBuilder, DataWriter, DataWriterBuilder};
+pub use equality_delete::{
+    EqualityDeleteFileAppender, EqualityDeleteWriteBuilder, EqualityDeleteWriter,
+    EqualityDeleteWriterBuilder,
+};
 use futures::Future;
 use futures::future::BoxFuture;
-pub use position_delete::{PositionDeleteWriteBuilder, PositionDeleteWriter};
+pub use partitioned::{ClusteredWriter, FanoutWriter, PartitionedWriter};
+pub use position_delete::{
+    PositionDeleteFileAppender, PositionDeleteWriteBuilder, PositionDeleteWriter,
+    PositionDeleteWriterBuilder,
+};
 pub use rolling::RollingFileAppender;
 
 use super::model::DynFormatModelRef;

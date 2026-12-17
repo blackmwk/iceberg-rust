@@ -26,8 +26,12 @@ use crate::Result;
 /// Use the same partition and content settings, a distinct output path, and
 /// fresh encryption material for each file.
 pub struct RollingFileAppender<W: FileAppender, F> {
-    target_bytes: usize,
     open: F,
+    state: RollingFiles<W>,
+}
+
+pub(super) struct RollingFiles<W: FileAppender> {
+    target_bytes: usize,
     current: Option<W>,
     files: Vec<W::Output>,
 }
@@ -35,11 +39,40 @@ pub struct RollingFileAppender<W: FileAppender, F> {
 impl<W: FileAppender, F> RollingFileAppender<W, F> {
     pub(super) fn new(target_bytes: usize, open: F) -> Self {
         Self {
-            target_bytes,
             open,
+            state: RollingFiles::new(target_bytes),
+        }
+    }
+}
+
+impl<W: FileAppender> RollingFiles<W> {
+    pub(super) fn new(target_bytes: usize) -> Self {
+        Self {
+            target_bytes,
             current: None,
             files: Vec::new(),
         }
+    }
+
+    pub(super) async fn write<F, Fut>(&mut self, data: &W::Data, open: F) -> Result<()>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<W>>,
+    {
+        let writer = match &mut self.current {
+            Some(writer) => writer,
+            None => self.current.insert(open().await?),
+        };
+        writer.write(data).await?;
+        if writer.current_written_size() >= self.target_bytes {
+            self.close_current().await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn close(mut self) -> Result<Vec<W::Output>> {
+        self.close_current().await?;
+        Ok(self.files)
     }
 
     async fn close_current(&mut self) -> Result<()> {
@@ -61,33 +94,26 @@ where
     type Output = Vec<W::Output>;
 
     async fn write(&mut self, data: &Self::Data) -> Result<()> {
-        let writer = match &mut self.current {
-            Some(writer) => writer,
-            None => self.current.insert((self.open)().await?),
-        };
-        writer.write(data).await?;
-        if writer.current_written_size() >= self.target_bytes {
-            self.close_current().await?;
-        }
-        Ok(())
+        self.state.write(data, &mut self.open).await
     }
 
     fn current_row_num(&self) -> usize {
-        self.current
+        self.state
+            .current
             .as_ref()
             .map_or(0, FileAppender::current_row_num)
     }
 
     fn current_written_size(&self) -> usize {
-        self.current
+        self.state
+            .current
             .as_ref()
             .map_or(0, FileAppender::current_written_size)
     }
 
     /// Returns completed files in creation order, including the last partial file.
-    async fn close(mut self) -> Result<Self::Output> {
-        self.close_current().await?;
-        Ok(self.files)
+    async fn close(self) -> Result<Self::Output> {
+        self.state.close().await
     }
 }
 
@@ -97,7 +123,7 @@ mod tests {
 
     use super::FileAppender;
     use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
-    use crate::formats::{DataWriter, FormatModelRegistry};
+    use crate::formats::{DataFileAppender, FormatModelRegistry};
     use crate::io::FileIO;
     use crate::spec::{DataFileFormat, Schema};
     use crate::{Error, ErrorKind, Result};
@@ -109,7 +135,7 @@ mod tests {
         let file_io = FileIO::new_with_memory();
         let path = "memory:///data.orc";
         let mut output = Some(file_io.new_output(path)?);
-        let mut appender = DataWriter::rolling(16, || {
+        let mut appender = DataFileAppender::rolling(16, || {
             let output = output.take();
             let registry = &registry;
             async move {
