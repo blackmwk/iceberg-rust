@@ -17,6 +17,7 @@
 
 mod data;
 mod equality_delete;
+mod partitioned;
 mod position_delete;
 mod rolling;
 
@@ -340,6 +341,18 @@ struct ContentMetadata {
     sort_order_id: Option<i32>,
 }
 
+fn validate_partition_tuple(spec: &PartitionSpec, partition: &Struct) -> Result<()> {
+    if partition.fields().len() != spec.fields().len() {
+        return Err(invalid_data!(
+            "Partition tuple length {} does not match spec {} field count {}",
+            partition.fields().len(),
+            spec.spec_id(),
+            spec.fields().len()
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_partition_metadata(
     spec: Option<PartitionSpec>,
     partition: Option<Struct>,
@@ -361,14 +374,7 @@ fn resolve_partition_metadata(
             ));
         }
         (Some(spec), Some(part)) => {
-            if part.fields().len() != spec.fields().len() {
-                return Err(invalid_data!(
-                    "Partition tuple length {} does not match spec {} field count {}",
-                    part.fields().len(),
-                    spec.spec_id(),
-                    spec.fields().len()
-                ));
-            }
+            validate_partition_tuple(&spec, &part)?;
             (spec.spec_id(), part)
         }
     };

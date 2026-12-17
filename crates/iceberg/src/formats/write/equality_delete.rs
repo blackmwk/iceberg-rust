@@ -24,9 +24,10 @@ use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::spec::{
-    DataContentType, DataFile, PartitionSpec, PrimitiveType, Schema, SchemaRef, SortOrder, Struct,
-    Type,
+    DataContentType, DataFile, PartitionKey, PartitionSpec, PrimitiveType, Schema, SchemaRef,
+    SortOrder, Struct, Type,
 };
+use crate::writer::IcebergWriterBuilder;
 use crate::writer::base_writer::equality_delete_writer::validate_equality_ids;
 
 /// Builder for creating a single-file [`EqualityDeleteWriter`].
@@ -79,6 +80,29 @@ where
     pub fn equality_field_ids(mut self, field_ids: impl IntoIterator<Item = i32>) -> Self {
         self.equality_field_ids = Some(field_ids.into_iter().collect());
         self
+    }
+
+    /// Creates a rolling writer builder for fanout or clustered writes.
+    ///
+    /// `next` receives the partition key (or `None` for unpartitioned writes)
+    /// and supplies a fresh builder with a distinct path for each file.
+    /// The routing key overrides the builder's partition spec and values.
+    pub fn partitioned(
+        target_bytes: usize,
+        next: impl Fn(Option<&PartitionKey>) -> Result<Self> + Send + Sync + 'static,
+    ) -> impl IcebergWriterBuilder<D>
+    where
+        D: Sync,
+    {
+        super::partitioned::builder(target_bytes, next, |builder, key| {
+            match key {
+                Some(key) => builder
+                    .spec(key.spec().clone())
+                    .partition(key.data().clone()),
+                None => builder,
+            }
+            .build()
+        })
     }
 
     /// Sets the partition spec for the output [`DataFile`].

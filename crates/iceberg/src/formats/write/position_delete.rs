@@ -24,7 +24,10 @@ use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::metadata_columns::RESERVED_FIELD_ID_DELETE_FILE_PATH;
-use crate::spec::{DataContentType, DataFile, PartitionSpec, PrimitiveLiteral, Struct};
+use crate::spec::{
+    DataContentType, DataFile, PartitionKey, PartitionSpec, PrimitiveLiteral, Struct,
+};
+use crate::writer::IcebergWriterBuilder;
 use crate::writer::base_writer::position_delete_writer::position_delete_schema;
 
 /// Builder for creating a single-file [`PositionDeleteWriter`].
@@ -54,6 +57,29 @@ where
             spec: None,
             partition: None,
         }
+    }
+
+    /// Creates a rolling writer builder for fanout or clustered writes.
+    ///
+    /// `next` receives the partition key (or `None` for unpartitioned writes)
+    /// and supplies a fresh builder with a distinct path for each file.
+    /// The routing key overrides the builder's partition spec and values.
+    pub fn partitioned(
+        target_bytes: usize,
+        next: impl Fn(Option<&PartitionKey>) -> Result<Self> + Send + Sync + 'static,
+    ) -> impl IcebergWriterBuilder<D>
+    where
+        D: Sync,
+    {
+        super::partitioned::builder(target_bytes, next, |builder, key| {
+            match key {
+                Some(key) => builder
+                    .spec(key.spec().clone())
+                    .partition(key.data().clone()),
+                None => builder,
+            }
+            .build()
+        })
     }
 
     /// Sets the partition spec for the output [`DataFile`].

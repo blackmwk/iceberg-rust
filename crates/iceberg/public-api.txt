@@ -838,6 +838,7 @@ pub fn iceberg::formats::DataWriteBuilder<D, S>::meta(self, key: impl core::conv
 pub fn iceberg::formats::DataWriteBuilder<D, S>::meta_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
 pub fn iceberg::formats::DataWriteBuilder<D, S>::overwrite(self) -> Self
 pub fn iceberg::formats::DataWriteBuilder<D, S>::partition(self, partition: iceberg::spec::Struct) -> Self
+pub fn iceberg::formats::DataWriteBuilder<D, S>::partitioned(target_bytes: usize, next: impl core::ops::function::Fn(core::option::Option<&iceberg::spec::PartitionKey>) -> iceberg::Result<Self> + core::marker::Send + core::marker::Sync + 'static) -> impl iceberg::writer::IcebergWriterBuilder<D> where D: core::marker::Sync
 pub fn iceberg::formats::DataWriteBuilder<D, S>::schema(self, schema: iceberg::spec::SchemaRef) -> Self
 pub fn iceberg::formats::DataWriteBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn iceberg::formats::DataWriteBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
@@ -868,6 +869,7 @@ pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::meta(self, key: impl 
 pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::meta_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
 pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::overwrite(self) -> Self
 pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::partition(self, partition: iceberg::spec::Struct) -> Self
+pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::partitioned(target_bytes: usize, next: impl core::ops::function::Fn(core::option::Option<&iceberg::spec::PartitionKey>) -> iceberg::Result<Self> + core::marker::Send + core::marker::Sync + 'static) -> impl iceberg::writer::IcebergWriterBuilder<D> where D: core::marker::Sync
 pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::schema(self, schema: iceberg::spec::SchemaRef) -> Self
 pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
@@ -928,6 +930,7 @@ pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::meta(self, key: impl 
 pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::meta_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
 pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::overwrite(self) -> Self
 pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::partition(self, partition: iceberg::spec::Struct) -> Self
+pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::partitioned(target_bytes: usize, next: impl core::ops::function::Fn(core::option::Option<&iceberg::spec::PartitionKey>) -> iceberg::Result<Self> + core::marker::Send + core::marker::Sync + 'static) -> impl iceberg::writer::IcebergWriterBuilder<D> where D: core::marker::Sync
 pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::set(self, key: impl core::convert::Into<alloc::string::String>, value: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::set_all<I, K, V>(self, properties: I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = (K, V)>, K: core::convert::Into<alloc::string::String>, V: core::convert::Into<alloc::string::String>
 pub fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::spec(self, spec: iceberg::spec::PartitionSpec) -> Self

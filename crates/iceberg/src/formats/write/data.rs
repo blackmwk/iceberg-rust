@@ -23,7 +23,10 @@ use super::{
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
-use crate::spec::{DataContentType, DataFile, PartitionSpec, SchemaRef, SortOrder, Struct};
+use crate::spec::{
+    DataContentType, DataFile, PartitionKey, PartitionSpec, SchemaRef, SortOrder, Struct,
+};
+use crate::writer::IcebergWriterBuilder;
 
 /// Builder for creating a single-file [`DataWriter`].
 pub struct DataWriteBuilder<D, S = ()> {
@@ -66,6 +69,29 @@ where
     pub fn engine_schema(mut self, schema: S) -> Self {
         self.model_builder = self.model_builder.engine_schema(schema);
         self
+    }
+
+    /// Creates a rolling writer builder for fanout or clustered writes.
+    ///
+    /// `next` receives the partition key (or `None` for unpartitioned writes)
+    /// and supplies a fresh builder with a distinct path for each file.
+    /// The routing key overrides the builder's partition spec and values.
+    pub fn partitioned(
+        target_bytes: usize,
+        next: impl Fn(Option<&PartitionKey>) -> Result<Self> + Send + Sync + 'static,
+    ) -> impl IcebergWriterBuilder<D>
+    where
+        D: Sync,
+    {
+        super::partitioned::builder(target_bytes, next, |builder, key| {
+            match key {
+                Some(key) => builder
+                    .spec(key.spec().clone())
+                    .partition(key.data().clone()),
+                None => builder,
+            }
+            .build()
+        })
     }
 
     /// Sets the partition spec for the output [`DataFile`].
