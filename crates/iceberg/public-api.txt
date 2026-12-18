@@ -871,7 +871,7 @@ impl<D, S> iceberg::formats::DataWriterBuilder<D, S>
 pub fn iceberg::formats::DataWriterBuilder<D, S>::new(config: iceberg::formats::ContentWriterConfig<D, S>, schema: iceberg::spec::SchemaRef) -> Self
 pub fn iceberg::formats::DataWriterBuilder<D, S>::sort_order(self, sort_order: iceberg::spec::SortOrder) -> Self
 impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::ContentWriterBuilder for iceberg::formats::DataWriterBuilder<D, S>
-pub type iceberg::formats::DataWriterBuilder<D, S>::Writer = iceberg::formats::DataWriter<iceberg::formats::PartitionAppender<D, S>>
+pub type iceberg::formats::DataWriterBuilder<D, S>::Writer = iceberg::formats::DataWriter<iceberg::formats::RollingFileAppender<iceberg::formats::write::ModelAppender<D>, iceberg::formats::write::content::ModelFileOpener<D, S>>>
 pub async fn iceberg::formats::DataWriterBuilder<D, S>::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> iceberg::Result<Self::Writer>
 pub struct iceberg::formats::EqualityDeleteWriteBuilder<D, S>
 impl<D, S> iceberg::formats::EqualityDeleteWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
@@ -902,7 +902,7 @@ impl<D, S> iceberg::formats::EqualityDeleteWriterBuilder<D, S>
 pub fn iceberg::formats::EqualityDeleteWriterBuilder<D, S>::new(config: iceberg::formats::ContentWriterConfig<D, S>, schema: iceberg::spec::SchemaRef, equality_ids: impl core::iter::traits::collect::IntoIterator<Item = i32>) -> Self
 pub fn iceberg::formats::EqualityDeleteWriterBuilder<D, S>::sort_order(self, sort_order: iceberg::spec::SortOrder) -> Self
 impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::ContentWriterBuilder for iceberg::formats::EqualityDeleteWriterBuilder<D, S>
-pub type iceberg::formats::EqualityDeleteWriterBuilder<D, S>::Writer = iceberg::formats::EqualityDeleteWriter<iceberg::formats::PartitionAppender<D, S>>
+pub type iceberg::formats::EqualityDeleteWriterBuilder<D, S>::Writer = iceberg::formats::EqualityDeleteWriter<iceberg::formats::RollingFileAppender<iceberg::formats::write::ModelAppender<D>, iceberg::formats::write::content::ModelFileOpener<D, S>>>
 pub async fn iceberg::formats::EqualityDeleteWriterBuilder<D, S>::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> iceberg::Result<Self::Writer>
 pub struct iceberg::formats::FanoutWriter<B: iceberg::formats::ContentWriterBuilder>
 impl<B: iceberg::formats::ContentWriterBuilder> iceberg::formats::FanoutWriter<B>
@@ -943,15 +943,6 @@ pub fn iceberg::formats::ModelWriteBuilder<D, S>::with_aad_prefix(self, aad_pref
 pub fn iceberg::formats::ModelWriteBuilder<D, S>::with_file_encryption_key(self, encryption_key: iceberg::encryption::SecureKey) -> Self
 impl<D, S> core::fmt::Debug for iceberg::formats::ModelWriteBuilder<D, S>
 pub fn iceberg::formats::ModelWriteBuilder<D, S>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct iceberg::formats::PartitionAppender<D: core::marker::Send + 'static, S>
-impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::FileAppender for iceberg::formats::PartitionAppender<D, S>
-pub type iceberg::formats::PartitionAppender<D, S>::Data = D
-pub type iceberg::formats::PartitionAppender<D, S>::Output = alloc::vec::Vec<iceberg::spec::DataFileBuilder>
-pub async fn iceberg::formats::PartitionAppender<D, S>::close(self) -> iceberg::Result<Self::Output>
-pub fn iceberg::formats::PartitionAppender<D, S>::current_row_num(&self) -> usize
-pub fn iceberg::formats::PartitionAppender<D, S>::current_written_size(&self) -> usize
-pub fn iceberg::formats::PartitionAppender<D, S>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
-pub async fn iceberg::formats::PartitionAppender<D, S>::write(&mut self, data: &D) -> iceberg::Result<()>
 pub struct iceberg::formats::PositionDeleteWriteBuilder<D, S>
 impl<D, S> iceberg::formats::PositionDeleteWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
 pub async fn iceberg::formats::PositionDeleteWriteBuilder<D, S>::build(self) -> iceberg::Result<impl iceberg::formats::FileAppender<Data = D, Output = iceberg::spec::DataFile> + core::fmt::Debug>
@@ -976,7 +967,7 @@ pub struct iceberg::formats::PositionDeleteWriterBuilder<D, S>
 impl<D, S> iceberg::formats::PositionDeleteWriterBuilder<D, S>
 pub fn iceberg::formats::PositionDeleteWriterBuilder<D, S>::new(config: iceberg::formats::ContentWriterConfig<D, S>) -> Self
 impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::ContentWriterBuilder for iceberg::formats::PositionDeleteWriterBuilder<D, S>
-pub type iceberg::formats::PositionDeleteWriterBuilder<D, S>::Writer = iceberg::formats::PositionDeleteWriter<iceberg::formats::PartitionAppender<D, S>>
+pub type iceberg::formats::PositionDeleteWriterBuilder<D, S>::Writer = iceberg::formats::PositionDeleteWriter<iceberg::formats::RollingFileAppender<iceberg::formats::write::ModelAppender<D>, iceberg::formats::write::content::ModelFileOpener<D, S>>>
 pub async fn iceberg::formats::PositionDeleteWriterBuilder<D, S>::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> iceberg::Result<Self::Writer>
 pub struct iceberg::formats::ReadBuilder<D, S>
 impl<D, S> iceberg::formats::ReadBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
@@ -1008,14 +999,14 @@ pub iceberg::formats::ReaderBuilderContext::properties: std::collections::hash::
 pub iceberg::formats::ReaderBuilderContext::split: core::option::Option<(u64, u64)>
 impl<S> iceberg::formats::ReaderBuilderContext<S>
 pub fn iceberg::formats::ReaderBuilderContext<S>::new(input_file: iceberg::io::InputFile) -> Self
-pub struct iceberg::formats::RollingFileAppender<W: iceberg::formats::FileAppender, F>
-impl<W, F, Fut> iceberg::formats::FileAppender for iceberg::formats::RollingFileAppender<W, F> where W: iceberg::formats::FileAppender, <W as iceberg::formats::FileAppender>::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<W>> + core::marker::Send
+pub struct iceberg::formats::RollingFileAppender<W: iceberg::formats::FileAppender<Output = iceberg::spec::DataFileBuilder>, F>
+impl<W, F> iceberg::formats::FileAppender for iceberg::formats::RollingFileAppender<W, F> where W: iceberg::formats::FileAppender<Output = iceberg::spec::DataFileBuilder>, <W as iceberg::formats::FileAppender>::Data: core::marker::Sync, F: OpenFile<W>
 pub type iceberg::formats::RollingFileAppender<W, F>::Data = <W as iceberg::formats::FileAppender>::Data
-pub type iceberg::formats::RollingFileAppender<W, F>::Output = alloc::vec::Vec<<W as iceberg::formats::FileAppender>::Output>
+pub type iceberg::formats::RollingFileAppender<W, F>::Output = alloc::vec::Vec<iceberg::spec::DataFileBuilder>
 pub async fn iceberg::formats::RollingFileAppender<W, F>::close(self) -> iceberg::Result<Self::Output>
 pub fn iceberg::formats::RollingFileAppender<W, F>::current_row_num(&self) -> usize
 pub fn iceberg::formats::RollingFileAppender<W, F>::current_written_size(&self) -> usize
-pub fn iceberg::formats::RollingFileAppender<W, F>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
+pub fn iceberg::formats::RollingFileAppender<W, F>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized + iceberg::formats::FileAppender<Output = iceberg::spec::DataFileBuilder>, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
 pub async fn iceberg::formats::RollingFileAppender<W, F>::write(&mut self, data: &Self::Data) -> iceberg::Result<()>
 #[non_exhaustive] pub struct iceberg::formats::WriterBuilderContext<S>
 pub iceberg::formats::WriterBuilderContext::aad_prefix: core::option::Option<alloc::boxed::Box<[u8]>>
@@ -1050,13 +1041,13 @@ pub trait iceberg::formats::ContentWriterBuilder: core::marker::Send + core::mar
 pub type iceberg::formats::ContentWriterBuilder::Writer: iceberg::formats::ContentWriter
 pub fn iceberg::formats::ContentWriterBuilder::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> impl core::future::future::Future<Output = iceberg::Result<Self::Writer>> + core::marker::Send
 impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::ContentWriterBuilder for iceberg::formats::DataWriterBuilder<D, S>
-pub type iceberg::formats::DataWriterBuilder<D, S>::Writer = iceberg::formats::DataWriter<iceberg::formats::PartitionAppender<D, S>>
+pub type iceberg::formats::DataWriterBuilder<D, S>::Writer = iceberg::formats::DataWriter<iceberg::formats::RollingFileAppender<iceberg::formats::write::ModelAppender<D>, iceberg::formats::write::content::ModelFileOpener<D, S>>>
 pub async fn iceberg::formats::DataWriterBuilder<D, S>::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> iceberg::Result<Self::Writer>
 impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::ContentWriterBuilder for iceberg::formats::EqualityDeleteWriterBuilder<D, S>
-pub type iceberg::formats::EqualityDeleteWriterBuilder<D, S>::Writer = iceberg::formats::EqualityDeleteWriter<iceberg::formats::PartitionAppender<D, S>>
+pub type iceberg::formats::EqualityDeleteWriterBuilder<D, S>::Writer = iceberg::formats::EqualityDeleteWriter<iceberg::formats::RollingFileAppender<iceberg::formats::write::ModelAppender<D>, iceberg::formats::write::content::ModelFileOpener<D, S>>>
 pub async fn iceberg::formats::EqualityDeleteWriterBuilder<D, S>::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> iceberg::Result<Self::Writer>
 impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::ContentWriterBuilder for iceberg::formats::PositionDeleteWriterBuilder<D, S>
-pub type iceberg::formats::PositionDeleteWriterBuilder<D, S>::Writer = iceberg::formats::PositionDeleteWriter<iceberg::formats::PartitionAppender<D, S>>
+pub type iceberg::formats::PositionDeleteWriterBuilder<D, S>::Writer = iceberg::formats::PositionDeleteWriter<iceberg::formats::RollingFileAppender<iceberg::formats::write::ModelAppender<D>, iceberg::formats::write::content::ModelFileOpener<D, S>>>
 pub async fn iceberg::formats::PositionDeleteWriterBuilder<D, S>::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> iceberg::Result<Self::Writer>
 pub trait iceberg::formats::FileAppender: core::marker::Send
 pub type iceberg::formats::FileAppender::Data: core::marker::Send + 'static
@@ -1064,23 +1055,15 @@ pub type iceberg::formats::FileAppender::Output: core::marker::Send
 pub fn iceberg::formats::FileAppender::close(self) -> impl core::future::future::Future<Output = iceberg::Result<Self::Output>> + core::marker::Send
 pub fn iceberg::formats::FileAppender::current_row_num(&self) -> usize
 pub fn iceberg::formats::FileAppender::current_written_size(&self) -> usize
-pub fn iceberg::formats::FileAppender::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
+pub fn iceberg::formats::FileAppender::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized + iceberg::formats::FileAppender<Output = iceberg::spec::DataFileBuilder>, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
 pub fn iceberg::formats::FileAppender::write<'a>(&'a mut self, data: &'a Self::Data) -> impl core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send
-impl<D: core::marker::Send + core::marker::Sync + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::FileAppender for iceberg::formats::PartitionAppender<D, S>
-pub type iceberg::formats::PartitionAppender<D, S>::Data = D
-pub type iceberg::formats::PartitionAppender<D, S>::Output = alloc::vec::Vec<iceberg::spec::DataFileBuilder>
-pub async fn iceberg::formats::PartitionAppender<D, S>::close(self) -> iceberg::Result<Self::Output>
-pub fn iceberg::formats::PartitionAppender<D, S>::current_row_num(&self) -> usize
-pub fn iceberg::formats::PartitionAppender<D, S>::current_written_size(&self) -> usize
-pub fn iceberg::formats::PartitionAppender<D, S>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
-pub async fn iceberg::formats::PartitionAppender<D, S>::write(&mut self, data: &D) -> iceberg::Result<()>
-impl<W, F, Fut> iceberg::formats::FileAppender for iceberg::formats::RollingFileAppender<W, F> where W: iceberg::formats::FileAppender, <W as iceberg::formats::FileAppender>::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<W>> + core::marker::Send
+impl<W, F> iceberg::formats::FileAppender for iceberg::formats::RollingFileAppender<W, F> where W: iceberg::formats::FileAppender<Output = iceberg::spec::DataFileBuilder>, <W as iceberg::formats::FileAppender>::Data: core::marker::Sync, F: OpenFile<W>
 pub type iceberg::formats::RollingFileAppender<W, F>::Data = <W as iceberg::formats::FileAppender>::Data
-pub type iceberg::formats::RollingFileAppender<W, F>::Output = alloc::vec::Vec<<W as iceberg::formats::FileAppender>::Output>
+pub type iceberg::formats::RollingFileAppender<W, F>::Output = alloc::vec::Vec<iceberg::spec::DataFileBuilder>
 pub async fn iceberg::formats::RollingFileAppender<W, F>::close(self) -> iceberg::Result<Self::Output>
 pub fn iceberg::formats::RollingFileAppender<W, F>::current_row_num(&self) -> usize
 pub fn iceberg::formats::RollingFileAppender<W, F>::current_written_size(&self) -> usize
-pub fn iceberg::formats::RollingFileAppender<W, F>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
+pub fn iceberg::formats::RollingFileAppender<W, F>::rolling<F, Fut>(target_bytes: usize, open: F) -> iceberg::formats::RollingFileAppender<Self, F> where Self: core::marker::Sized + iceberg::formats::FileAppender<Output = iceberg::spec::DataFileBuilder>, Self::Data: core::marker::Sync, F: core::ops::function::FnMut() -> Fut + core::marker::Send, Fut: core::future::future::Future<Output = iceberg::Result<Self>> + core::marker::Send
 pub async fn iceberg::formats::RollingFileAppender<W, F>::write(&mut self, data: &Self::Data) -> iceberg::Result<()>
 pub trait iceberg::formats::FileReader: futures_core::stream::Stream<Item = iceberg::Result<Self::Data>> + core::marker::Send + 'static
 pub type iceberg::formats::FileReader::Data: core::marker::Send + 'static

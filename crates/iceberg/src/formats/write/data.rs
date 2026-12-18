@@ -18,10 +18,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::content::PartitionAppender;
+use super::content::ModelFileOpener;
 use super::{
     ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, FileAppender,
-    ModelWriteBuilder, resolve_partition_metadata,
+    ModelAppender, ModelWriteBuilder, RollingFileAppender, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -195,7 +195,7 @@ impl<D, S> DataWriterBuilder<D, S> {
 impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
     for DataWriterBuilder<D, S>
 {
-    type Writer = DataWriter<PartitionAppender<D, S>>;
+    type Writer = DataWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S>>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
         let metadata =

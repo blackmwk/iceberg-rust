@@ -19,72 +19,42 @@ use std::future::Future;
 
 use super::FileAppender;
 use crate::Result;
+use crate::spec::DataFileBuilder;
+
+pub(super) trait OpenFile<W>: Send {
+    fn open(&mut self) -> impl Future<Output = Result<W>> + Send;
+}
+
+impl<W, F, Fut> OpenFile<W> for F
+where
+    F: FnMut() -> Fut + Send,
+    Fut: Future<Output = Result<W>> + Send,
+{
+    fn open(&mut self) -> impl Future<Output = Result<W>> + Send {
+        self()
+    }
+}
 
 /// Appends whole records or batches to a sequence of files with an approximate size target.
 ///
 /// [`FileAppender::rolling`] calls the factory on the first write to each file.
 /// Use the same partition and content settings, a distinct output path, and
 /// fresh encryption material for each file.
-pub struct RollingFileAppender<W: FileAppender, F> {
-    open: F,
-    state: RollingFiles<W>,
-}
-
-pub(super) struct RollingFiles<W: FileAppender> {
+pub struct RollingFileAppender<W: FileAppender<Output = DataFileBuilder>, F> {
     target_bytes: usize,
+    opener: F,
     current: Option<W>,
-    files: Vec<W::Output>,
+    files: Vec<DataFileBuilder>,
 }
 
-impl<W: FileAppender, F> RollingFileAppender<W, F> {
-    pub(super) fn new(target_bytes: usize, open: F) -> Self {
-        Self {
-            open,
-            state: RollingFiles::new(target_bytes),
-        }
-    }
-}
-
-impl<W: FileAppender> RollingFiles<W> {
-    pub(super) fn new(target_bytes: usize) -> Self {
+impl<W: FileAppender<Output = DataFileBuilder>, F> RollingFileAppender<W, F> {
+    pub(super) fn new(target_bytes: usize, opener: F) -> Self {
         Self {
             target_bytes,
+            opener,
             current: None,
             files: Vec::new(),
         }
-    }
-
-    pub(super) async fn write<F, Fut>(&mut self, data: &W::Data, open: F) -> Result<()>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<W>>,
-    {
-        let writer = match &mut self.current {
-            Some(writer) => writer,
-            None => self.current.insert(open().await?),
-        };
-        writer.write(data).await?;
-        if writer.current_written_size() >= self.target_bytes {
-            self.close_current().await?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn current_row_num(&self) -> usize {
-        self.current
-            .as_ref()
-            .map_or(0, FileAppender::current_row_num)
-    }
-
-    pub(super) fn current_written_size(&self) -> usize {
-        self.current
-            .as_ref()
-            .map_or(0, FileAppender::current_written_size)
-    }
-
-    pub(super) async fn close(mut self) -> Result<Vec<W::Output>> {
-        self.close_current().await?;
-        Ok(self.files)
     }
 
     async fn close_current(&mut self) -> Result<()> {
@@ -95,31 +65,43 @@ impl<W: FileAppender> RollingFiles<W> {
     }
 }
 
-impl<W, F, Fut> FileAppender for RollingFileAppender<W, F>
+impl<W, F> FileAppender for RollingFileAppender<W, F>
 where
-    W: FileAppender,
+    W: FileAppender<Output = DataFileBuilder>,
     W::Data: Sync,
-    F: FnMut() -> Fut + Send,
-    Fut: Future<Output = Result<W>> + Send,
+    F: OpenFile<W>,
 {
     type Data = W::Data;
-    type Output = Vec<W::Output>;
+    type Output = Vec<DataFileBuilder>;
 
     async fn write(&mut self, data: &Self::Data) -> Result<()> {
-        self.state.write(data, &mut self.open).await
+        let writer = match &mut self.current {
+            Some(writer) => writer,
+            None => self.current.insert(self.opener.open().await?),
+        };
+        writer.write(data).await?;
+        if writer.current_written_size() >= self.target_bytes {
+            self.close_current().await?;
+        }
+        Ok(())
     }
 
     fn current_row_num(&self) -> usize {
-        self.state.current_row_num()
+        self.current
+            .as_ref()
+            .map_or(0, FileAppender::current_row_num)
     }
 
     fn current_written_size(&self) -> usize {
-        self.state.current_written_size()
+        self.current
+            .as_ref()
+            .map_or(0, FileAppender::current_written_size)
     }
 
-    /// Returns completed files in creation order, including the last partial file.
-    async fn close(self) -> Result<Self::Output> {
-        self.state.close().await
+    /// Returns file builders in creation order, including the last partial file.
+    async fn close(mut self) -> Result<Self::Output> {
+        self.close_current().await?;
+        Ok(self.files)
     }
 }
 

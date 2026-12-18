@@ -44,7 +44,7 @@ pub use write::{
     ClusteredWriter, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DataWriteBuilder,
     DataWriter, DataWriterBuilder, EqualityDeleteWriteBuilder, EqualityDeleteWriter,
     EqualityDeleteWriterBuilder, FanoutWriter, FileAppender, FormatWriteBuilder, ModelWriteBuilder,
-    PartitionAppender, PartitionedWriter, PositionDeleteWriteBuilder, PositionDeleteWriter,
+    PartitionedWriter, PositionDeleteWriteBuilder, PositionDeleteWriter,
     PositionDeleteWriterBuilder, RollingFileAppender, WriterBuilderContext, ensure_output_writable,
     resolve_encryption_key_metadata,
 };

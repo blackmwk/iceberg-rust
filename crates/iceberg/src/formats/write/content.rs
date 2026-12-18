@@ -18,14 +18,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::rolling::RollingFiles;
-use super::{DynFormatModelRef, FileAppender, ModelAppender, ModelWriteBuilder};
+use super::rolling::OpenFile;
+use super::{DynFormatModelRef, ModelAppender, ModelWriteBuilder, RollingFileAppender};
 use crate::Result;
 use crate::encryption::{AesKeySize, StandardKeyMetadata};
 use crate::io::FileIO;
-use crate::spec::{
-    DataContentType, DataFile, DataFileBuilder, PartitionKey, SchemaRef, TableProperties,
-};
+use crate::spec::{DataContentType, DataFile, PartitionKey, SchemaRef, TableProperties};
 use crate::writer::file_writer::location_generator::{FileNameGenerator, LocationGenerator};
 
 /// Writes the data or deletes for a single partition.
@@ -121,66 +119,40 @@ impl<D: Send + 'static, S: Send + Sync + 'static> ContentWriterConfig<D, S> {
         partition: Option<PartitionKey>,
         schema: SchemaRef,
         content: DataContentType,
-    ) -> PartitionAppender<D, S> {
-        PartitionAppender {
+    ) -> RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S>> {
+        RollingFileAppender::new(self.target_bytes, ModelFileOpener {
             config: self.clone(),
             partition,
             schema,
             content,
-            files: RollingFiles::new(self.target_bytes),
-        }
-    }
-
-    fn next_file(&self, key: Option<&PartitionKey>) -> Result<ModelWriteBuilder<D, S>> {
-        let output = self.io.new_output(self.paths.next(key))?;
-        let mut builder = ModelWriteBuilder::new(self.model.clone(), output)
-            .set_all(&self.properties)
-            .meta_all(&self.metadata);
-        if let Some(size) = self.encryption {
-            builder = builder.key_metadata(StandardKeyMetadata::generate(size));
-        }
-        Ok(builder)
+        })
     }
 }
 
-/// Rolls physical files for a single partition using a registered model.
-pub struct PartitionAppender<D: Send + 'static, S = ()> {
+/// Opens a fresh physical file with the partition's schema and content settings.
+pub struct ModelFileOpener<D, S> {
     config: Arc<ContentWriterConfig<D, S>>,
     partition: Option<PartitionKey>,
     schema: SchemaRef,
     content: DataContentType,
-    files: RollingFiles<ModelAppender<D>>,
 }
 
-impl<D: Send + Sync + 'static, S: Send + Sync + 'static> FileAppender for PartitionAppender<D, S> {
-    type Data = D;
-    type Output = Vec<DataFileBuilder>;
-
-    async fn write(&mut self, data: &D) -> Result<()> {
-        self.files
-            .write(data, || async {
-                let appender = self
-                    .config
-                    .next_file(self.partition.as_ref())?
-                    .schema(self.schema.clone())
-                    .content(self.content)
-                    .build()
-                    .await?;
-                Ok(ModelAppender(appender))
-            })
-            .await
-    }
-
-    fn current_row_num(&self) -> usize {
-        self.files.current_row_num()
-    }
-
-    fn current_written_size(&self) -> usize {
-        self.files.current_written_size()
-    }
-
-    async fn close(self) -> Result<Self::Output> {
-        self.files.close().await
+impl<D: Send + 'static, S: Send + Sync + 'static> OpenFile<ModelAppender<D>>
+    for ModelFileOpener<D, S>
+{
+    async fn open(&mut self) -> Result<ModelAppender<D>> {
+        let config = &self.config;
+        let path = config.paths.next(self.partition.as_ref());
+        let output = config.io.new_output(path)?;
+        let mut builder = ModelWriteBuilder::new(config.model.clone(), output)
+            .schema(self.schema.clone())
+            .content(self.content)
+            .set_all(&config.properties)
+            .meta_all(&config.metadata);
+        if let Some(size) = config.encryption {
+            builder = builder.key_metadata(StandardKeyMetadata::generate(size));
+        }
+        builder.build().await.map(ModelAppender)
     }
 }
 
@@ -191,8 +163,10 @@ mod tests {
     use super::*;
     use crate::ErrorKind;
     use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
-    use crate::formats::{DataWriterBuilder, EqualityDeleteWriterBuilder, FormatModelRegistry};
-    use crate::spec::{DataFileFormat, Literal, PartitionSpec, Schema, Struct};
+    use crate::formats::{
+        DataWriterBuilder, EqualityDeleteWriterBuilder, FileAppender, FormatModelRegistry,
+    };
+    use crate::spec::{DataFileBuilder, DataFileFormat, Literal, PartitionSpec, Schema, Struct};
     use crate::writer::file_writer::location_generator::{
         DefaultFileNameGenerator, DefaultLocationGenerator,
     };
@@ -206,6 +180,30 @@ mod tests {
             DefaultLocationGenerator::with_data_location("memory:///data".into()),
             DefaultFileNameGenerator::new("part".into(), None, DataFileFormat::Orc),
         ))
+    }
+
+    #[tokio::test]
+    async fn rolling_returns_builders_for_full_and_partial_files_in_order() -> Result<()> {
+        let io = FileIO::new_with_memory();
+        let config = Arc::new(config(&io)?.target_file_size(16));
+        let schema = Arc::new(Schema::builder().build()?);
+        let mut appender: RollingFileAppender<_, _> =
+            config.rolling(None, schema, DataContentType::Data);
+        for value in [10, 20, 30] {
+            appender.write(&CustomRow(value)).await?;
+        }
+
+        let builders: Vec<DataFileBuilder> = appender.close().await?;
+        let files: Vec<_> = builders.iter().map(|b| b.build().unwrap()).collect();
+        let actual: Vec<_> = files
+            .iter()
+            .map(|f| (f.file_path(), f.record_count()))
+            .collect();
+        assert_eq!(actual, [
+            ("memory:///data/part-00000.orc", 2),
+            ("memory:///data/part-00001.orc", 1),
+        ]);
+        Ok(())
     }
 
     #[tokio::test]

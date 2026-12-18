@@ -25,7 +25,7 @@ mod rolling;
 use std::collections::HashMap;
 use std::fmt;
 
-pub use content::{ContentWriter, ContentWriterBuilder, ContentWriterConfig, PartitionAppender};
+pub use content::{ContentWriter, ContentWriterBuilder, ContentWriterConfig};
 pub use data::{DataWriteBuilder, DataWriter, DataWriterBuilder};
 pub use equality_delete::{
     EqualityDeleteWriteBuilder, EqualityDeleteWriter, EqualityDeleteWriterBuilder,
@@ -97,10 +97,10 @@ pub trait FileAppender: Send {
     /// Rolls over to a fresh appender after each file reaches the target size.
     ///
     /// The factory runs on the first write to each file. A roll never splits a
-    /// record or batch. Closing returns the outputs in creation order.
+    /// record or batch. Closing returns the file builders in creation order.
     fn rolling<F, Fut>(target_bytes: usize, open: F) -> RollingFileAppender<Self, F>
     where
-        Self: Sized,
+        Self: Sized + FileAppender<Output = DataFileBuilder>,
         Self::Data: Sync,
         F: FnMut() -> Fut + Send,
         Fut: Future<Output = Result<Self>> + Send,
@@ -156,7 +156,8 @@ impl<W: FileAppender<Output = DataFileBuilder> + 'static> DynFileAppender for W 
     }
 }
 
-struct ModelAppender<D>(Box<dyn DynFileAppender<Data = D>>);
+/// Appends to one physical file opened through a registered model.
+pub struct ModelAppender<D>(Box<dyn DynFileAppender<Data = D>>);
 
 impl<D: Send + 'static> FileAppender for ModelAppender<D> {
     type Data = D;
