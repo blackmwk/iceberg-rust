@@ -32,7 +32,7 @@ pub trait FormatModel: Debug + Send + Sync + 'static {
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
     /// Builder for reading this model's data.
-    type ReaderBuilder: FileReaderBuilder<Data = Self::Data, Schema = Self::Schema>;
+    type ReadBuilder: FileReaderBuilder<Data = Self::Data, Schema = Self::Schema>;
     /// Builder for this model's file appenders.
     type AppenderBuilder: FileAppenderBuilder<Data = Self::Data, Schema = Self::Schema>;
 
@@ -40,7 +40,7 @@ pub trait FormatModel: Debug + Send + Sync + 'static {
     fn format(&self) -> DataFileFormat;
 
     /// Returns a reusable builder for this model's readers.
-    fn read_builder(&self) -> Self::ReaderBuilder;
+    fn read_builder(&self) -> Self::ReadBuilder;
 
     /// Returns a reusable builder for this model's file appenders.
     fn appender_builder(&self) -> Self::AppenderBuilder;

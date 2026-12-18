@@ -21,6 +21,7 @@
 //! filtering used for file splitting.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_schema::ArrowError;
@@ -275,12 +276,10 @@ impl ArrowReader {
     /// own planner emits) every midpoint lies in range, so all row groups are selected.
     pub fn filter_row_groups_by_byte_range(
         parquet_metadata: &Arc<ParquetMetaData>,
-        start: u64,
-        length: u64,
+        range: Range<u64>,
     ) -> Result<Vec<usize>> {
         let row_groups = parquet_metadata.row_groups();
         let mut selected = Vec::new();
-        let end = start + length;
 
         // Row groups are stored sequentially after the 4-byte magic header.
         let mut current_byte_offset = 4u64;
@@ -291,7 +290,7 @@ impl ArrowReader {
 
             // Half-open ownership: a midpoint on a task boundary belongs to the upper task,
             // so exactly one task ever claims a given row group.
-            if start <= row_group_midpoint && row_group_midpoint < end {
+            if range.contains(&row_group_midpoint) {
                 selected.push(idx);
             }
 

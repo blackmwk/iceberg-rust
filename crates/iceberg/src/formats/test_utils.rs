@@ -147,14 +147,14 @@ impl FileAppenderBuilder for CustomAppenderBuilder {
 impl FormatModel for CustomFormatModel {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
-    type ReaderBuilder = CustomReadBuilder;
+    type ReadBuilder = CustomReadBuilder;
     type AppenderBuilder = CustomAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Orc
     }
 
-    fn read_builder(&self) -> Self::ReaderBuilder {
+    fn read_builder(&self) -> Self::ReadBuilder {
         CustomReadBuilder
     }
     fn appender_builder(&self) -> Self::AppenderBuilder {

@@ -42,6 +42,7 @@ impl FileReaderBuilder for ParquetReadBuilder {
     async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
         let ReaderBuilderContext {
             input_file,
+            file_size_in_bytes,
             projected_schema,
             properties,
             id_to_constant,
@@ -53,7 +54,10 @@ impl FileReaderBuilder for ParquetReadBuilder {
             engine_projection,
             ..
         } = context;
-        let file_meta = input_file.metadata().await?;
+        let file_size_in_bytes = match file_size_in_bytes {
+            Some(size) => size,
+            None => input_file.metadata().await?.size,
+        };
         let file_read = input_file.reader().await?;
 
         let row_group_filtering_enabled = properties
@@ -75,7 +79,7 @@ impl FileReaderBuilder for ParquetReadBuilder {
             .build();
         let (file_reader, metadata) = ArrowReader::build_parquet_reader(
             file_read,
-            file_meta.size,
+            file_size_in_bytes,
             parquet_read_options,
             key_metadata.as_ref().map(|metadata| metadata.as_bytes()),
         )
@@ -126,12 +130,9 @@ impl FileReaderBuilder for ParquetReadBuilder {
         if let Some(size) = batch_size {
             builder = builder.with_batch_size(size);
         }
-        let selected_row_groups = match split {
-            Some((start, length)) if start != 0 || length != 0 => Some(
-                ArrowReader::filter_row_groups_by_byte_range(builder.metadata(), start, length)?,
-            ),
-            _ => None,
-        };
+        let selected_row_groups = split
+            .map(|range| ArrowReader::filter_row_groups_by_byte_range(builder.metadata(), range))
+            .transpose()?;
         if let (Some(predicate), Some(schema)) = (filter, &projected_schema) {
             let options = ArrowReaderOptions::builder()
                 .with_row_group_filtering_enabled(row_group_filtering_enabled)

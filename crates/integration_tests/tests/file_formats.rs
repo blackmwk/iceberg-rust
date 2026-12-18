@@ -147,10 +147,19 @@ fn registry_rejects_duplicate_registration_and_schema_type_mismatch() {
         .unwrap_err();
     assert_eq!(schema_mismatch.kind(), ErrorKind::DataInvalid);
 
+    registry.register(AvroFormatModel::default()).unwrap();
     let missing_format = registry
         .model::<RecordBatch, ArrowSchemaRef>(DataFileFormat::Orc)
         .unwrap_err();
     assert_eq!(missing_format.kind(), ErrorKind::FeatureUnsupported);
+    assert_eq!(
+        missing_format.message(),
+        format!(
+            "Format model is not registered for format=orc and data_type={}. \
+             Available formats for this data type are [avro, parquet].",
+            std::any::type_name::<RecordBatch>()
+        )
+    );
 }
 
 #[rstest]
@@ -347,7 +356,10 @@ async fn data_writer_and_read_builder_roundtrip_primitives_and_nested_types(
     assert_eq!(data_file.record_count(), 2);
 
     let batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(schema.clone())
         .build()
@@ -404,7 +416,10 @@ async fn data_writer_coerces_engine_schema_and_engine_projection_widens_output(
         Field::new("name", DataType::LargeUtf8, true),
     ]));
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(schema)
         .engine_projection(read_engine_schema.clone())
@@ -451,7 +466,10 @@ async fn data_writer_empty_file_roundtrips_zero_rows(#[case] format: DataFileFor
     assert!(df.file_size_in_bytes() > 0);
 
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(schema.clone())
         .build()
@@ -581,7 +599,10 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
     );
 
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(read_schema.clone())
         .id_to_constant(HashMap::from([
@@ -620,7 +641,10 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
         .build()
         .unwrap();
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(Arc::new(added_and_pos))
         .build()
@@ -827,7 +851,10 @@ async fn writer_overwrite_default_rejects_existing_file_and_overwrite_replaces_i
     w2.close().await.unwrap();
 
     let read_batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(schema)
         .build()
@@ -857,14 +884,12 @@ async fn writer_properties_and_custom_file_metadata_persist(
         {"id":1,"name":"id","required":true,"type":"int"},
         {"id":2,"name":"name","required":false,"type":"string"}]}"#;
 
+    let mut context = AppenderBuilderContext::new(file_io.clone(), &path);
+    context.properties = HashMap::from([(codec_key.into(), "not_a_codec".into())]);
     let bad_err = registry
-        .data_write_builder::<RecordBatch, ArrowSchemaRef>(
-            format,
-            AppenderBuilderContext::new(file_io.clone(), &path),
-        )
+        .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, context.clone())
         .unwrap()
         .schema(schema.clone())
-        .set(codec_key, "not_a_codec")
         .build()
         .await
         .unwrap_err();
@@ -887,10 +912,7 @@ async fn writer_properties_and_custom_file_metadata_persist(
     assert_eq!(bad_delete_codec.kind(), ErrorKind::DataInvalid);
 
     let mut writer = registry
-        .data_write_builder::<RecordBatch, ArrowSchemaRef>(
-            format,
-            AppenderBuilderContext::new(file_io.clone(), &path),
-        )
+        .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, context)
         .unwrap()
         .schema(schema.clone())
         .set(codec_key, codec_val)
@@ -927,6 +949,45 @@ async fn writer_properties_and_custom_file_metadata_persist(
             Some("snappy".to_string())
         );
     }
+}
+
+#[tokio::test]
+async fn registry_reader_uses_context_properties_and_allows_overrides() -> iceberg::Result<()> {
+    let registry = format_registry();
+    let format = DataFileFormat::Parquet;
+    let io = FileIO::new_with_memory();
+    let path = "memory:///props/batches.parquet";
+    let schema = simple_schema();
+    let mut writer = registry
+        .data_write_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            AppenderBuilderContext::new(io.clone(), path),
+        )?
+        .schema(schema.clone())
+        .build()
+        .await?;
+    writer
+        .write(&simple_batch(&schema, vec![1, 2, 3], vec![None; 3]))
+        .await?;
+    writer.close().await?;
+
+    let key = "read.parquet.vectorization.batch-size";
+    for (override_size, expected) in [(None, vec![2, 1]), (Some("1"), vec![1, 1, 1])] {
+        let mut context = ReaderBuilderContext::new(io.new_input(path)?);
+        context.properties = HashMap::from([(key.into(), "2".into())]);
+        let mut builder = registry.read_builder::<RecordBatch, ArrowSchemaRef>(format, context)?;
+        if let Some(size) = override_size {
+            builder = builder.set(key, size);
+        }
+        let sizes: Vec<_> = builder
+            .build()
+            .await?
+            .map_ok(|batch| batch.num_rows())
+            .try_collect()
+            .await?;
+        assert_eq!(sizes, expected);
+    }
+    Ok(())
 }
 
 #[rstest]
@@ -983,7 +1044,10 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
         .expect("encrypted DataFile must have key_metadata");
 
     let plain_attempt = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path_km).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path_km).unwrap()),
+        )
         .unwrap()
         .project(schema.clone())
         .build()
@@ -991,7 +1055,10 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
     assert!(plain_attempt.is_err());
 
     let decrypted1: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path_km).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path_km).unwrap()),
+        )
         .unwrap()
         .project(schema.clone())
         .with_key_metadata(saved_km1)
@@ -1020,7 +1087,10 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
     let df2 = w2.close().await.unwrap();
 
     let decrypted2: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path_raw).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path_raw).unwrap()),
+        )
         .unwrap()
         .project(schema)
         .with_key_metadata(df2.key_metadata().unwrap())
@@ -1085,21 +1155,28 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
             .unwrap(),
     );
 
+    let open_split = |range| {
+        registry
+            .read_builder::<RecordBatch, ArrowSchemaRef>(
+                format,
+                ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+            )
+            .unwrap()
+            .project(read_schema.clone())
+            .split(range)
+            .batch_size(7)
+            .build()
+    };
+    let mut empty = open_split(0..0).await.unwrap();
+    assert!(empty.try_next().await.unwrap().is_none());
+
     let step = (total_len / 4).max(1);
     let mut collected_ids = Vec::new();
     let mut collected_pos = Vec::new();
     let mut start = 0u64;
     while start < total_len {
-        let len = (total_len - start).min(step);
-        let reader = registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
-            .unwrap()
-            .project(read_schema.clone())
-            .split(start, len)
-            .batch_size(7)
-            .build()
-            .await
-            .unwrap();
+        let end = (start + step).min(total_len);
+        let reader = open_split(start..end).await.unwrap();
         let output_schema = reader.schema().clone();
         let batches: Vec<RecordBatch> = reader.try_collect().await.unwrap();
         for b in batches {
@@ -1120,13 +1197,59 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
             collected_ids.extend_from_slice(ids);
             collected_pos.extend_from_slice(pos);
         }
-        start += len;
+        start = end;
     }
 
     let expected_ids: Vec<i32> = (0..100).collect();
     let expected_pos: Vec<i64> = (0..100).collect();
     assert_eq!(collected_ids, expected_ids);
     assert_eq!(collected_pos, expected_pos);
+}
+
+#[rstest]
+#[case::parquet(DataFileFormat::Parquet)]
+#[case::avro(DataFileFormat::Avro)]
+#[tokio::test]
+async fn zero_start_and_length_scan_the_whole_file(
+    #[case] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    use iceberg::arrow::ArrowReaderBuilder;
+    use iceberg::scan::FileScanTask;
+
+    let io = FileIO::new_with_memory();
+    let registry = format_registry();
+    let path = format!("memory:///splits/whole.{format}");
+    let schema = simple_schema();
+    let batch = simple_batch(&schema, vec![1, 2], vec![None; 2]);
+    let mut writer = registry
+        .data_write_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            AppenderBuilderContext::new(io.clone(), &path),
+        )?
+        .schema(schema.clone())
+        .build()
+        .await?;
+    writer.write(&batch).await?;
+    let file = writer.close().await?;
+    let task = FileScanTask::builder()
+        .with_file_size_in_bytes(file.file_size_in_bytes())
+        .with_start(0)
+        .with_length(0)
+        .with_data_file_path(path)
+        .with_data_file_format(format)
+        .with_schema(schema)
+        .with_project_field_ids(vec![1, 2])
+        .with_case_sensitive(true)
+        .build()?;
+    let batches: Vec<RecordBatch> = ArrowReaderBuilder::new(io, iceberg::Runtime::current())
+        .with_format_model_registry(registry)
+        .build()
+        .read(Box::pin(futures::stream::iter([Ok(task)])))?
+        .stream()
+        .try_collect()
+        .await?;
+    assert_eq!(concat_batches(&batch.schema(), &batches)?, batch);
+    Ok(())
 }
 
 #[rstest]
@@ -1188,7 +1311,10 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
 
     let registry = format_registry();
     let mapped_batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(mapped_schema.clone())
         .with_name_mapping(name_mapping)
@@ -1218,7 +1344,10 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
             .unwrap(),
     );
     let fallback_batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(format, file_io.new_input(&path).unwrap())
+        .read_builder::<RecordBatch, ArrowSchemaRef>(
+            format,
+            ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
+        )
         .unwrap()
         .project(fallback_schema.clone())
         .build()
@@ -1419,7 +1548,10 @@ async fn fanout_routes_interleaved_batches_to_partition_files(
             Some("fanout")
         );
         let reader = registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(format, io.new_input(file.file_path())?)?
+            .read_builder::<RecordBatch, ArrowSchemaRef>(
+                format,
+                ReaderBuilderContext::new(io.new_input(file.file_path())?),
+            )?
             .build()
             .await?;
         let batches: Vec<RecordBatch> = reader.try_collect().await?;
@@ -1604,7 +1736,7 @@ async fn rolling_data_files_preserve_partition_keys_and_rows(
         let reader = registry
             .read_builder::<RecordBatch, ArrowSchemaRef>(
                 format,
-                file_io.new_input(file.file_path())?,
+                ReaderBuilderContext::new(file_io.new_input(file.file_path())?),
             )?
             .project(schema.clone())
             .with_key_metadata(file.key_metadata().unwrap())
@@ -1797,12 +1929,14 @@ async fn registered_parquet_scan_preserves_row_lineage(
     Ok(())
 }
 
+type TrackedReads = Arc<Mutex<Vec<(String, Option<u64>)>>>;
+
 #[derive(Clone, Debug, Default)]
 struct TrackingParquetModel {
-    reads: Arc<Mutex<Vec<String>>>,
+    reads: TrackedReads,
 }
 
-struct TrackingReadBuilder(Arc<Mutex<Vec<String>>>);
+struct TrackingReadBuilder(TrackedReads);
 
 impl FileReaderBuilder for TrackingReadBuilder {
     type Data = RecordBatch;
@@ -1813,30 +1947,33 @@ impl FileReaderBuilder for TrackingReadBuilder {
         &self,
         context: ReaderBuilderContext<Self::Schema>,
     ) -> iceberg::Result<Self::Reader> {
-        self.0
-            .lock()
-            .unwrap()
-            .push(context.input_file.location().to_owned());
-        ParquetFormatModel.read_builder().build(context).await
+        self.0.lock().unwrap().push((
+            context.input_file.location().to_owned(),
+            context.file_size_in_bytes,
+        ));
+        ParquetFormatModel::default()
+            .read_builder()
+            .build(context)
+            .await
     }
 }
 
 impl FormatModel for TrackingParquetModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type ReaderBuilder = TrackingReadBuilder;
+    type ReadBuilder = TrackingReadBuilder;
     type AppenderBuilder = <ParquetFormatModel as FormatModel>::AppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
     }
 
-    fn read_builder(&self) -> Self::ReaderBuilder {
+    fn read_builder(&self) -> Self::ReadBuilder {
         TrackingReadBuilder(self.reads.clone())
     }
 
     fn appender_builder(&self) -> Self::AppenderBuilder {
-        ParquetFormatModel.appender_builder()
+        ParquetFormatModel::default().appender_builder()
     }
 }
 
@@ -1873,7 +2010,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .unwrap();
 
     let scan_registry = catalog.format_model_registry();
-    scan_registry.register(AvroFormatModel).unwrap();
+    scan_registry.register(AvroFormatModel::default()).unwrap();
     if let Some(model) = &parquet_override {
         scan_registry.register(model.clone()).unwrap();
     }
@@ -1982,6 +2119,10 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .await
         .unwrap();
     let pos_df = pos_writer.close().await.unwrap();
+    let expected_reads = vec![
+        (parquet_path, Some(pq_df.file_size_in_bytes())),
+        (pos_del_path, Some(pos_df.file_size_in_bytes())),
+    ];
 
     let tx = Transaction::new(&table);
     let table = tx
@@ -2063,7 +2204,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         let mut reads = model.reads.lock().unwrap().clone();
         reads.sort();
         reads.dedup();
-        assert_eq!(reads, vec![parquet_path, pos_del_path]);
+        assert_eq!(reads, expected_reads);
     }
 
     let mut rows: Vec<(i32, String)> = Vec::new();

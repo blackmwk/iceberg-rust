@@ -292,19 +292,6 @@ where
         self
     }
 
-    /// Sets multiple writer configuration properties; unknown keys are ignored.
-    pub fn set_all<I, K, V>(mut self, properties: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: Into<String>,
-        V: Into<String>,
-    {
-        for (key, value) in properties {
-            self.context.properties.insert(key.into(), value.into());
-        }
-        self
-    }
-
     /// Sets a key-value entry in the created file's metadata.
     pub fn meta(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.context.metadata.insert(key.into(), value.into());

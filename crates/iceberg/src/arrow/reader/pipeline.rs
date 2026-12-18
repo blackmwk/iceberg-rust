@@ -22,6 +22,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -55,7 +56,7 @@ use crate::expr::BoundPredicate;
 use crate::expr::visitors::bloom_filter_evaluator::{
     BloomFilterEvaluator, ColumnBloomFilter, collect_bloom_filter_field_ids,
 };
-use crate::formats::{FormatModelRegistry, ReadBuilder};
+use crate::formats::{FormatModelRegistry, ReadBuilder, ReaderBuilderContext};
 use crate::io::{FileIO, FileMetadata, FileRead};
 use crate::metadata_columns::{
     RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_FILE, RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
@@ -148,6 +149,13 @@ struct FileScanTaskReader {
     scan_metrics: ScanMetrics,
     runtime: Runtime,
     format_model_registry: FormatModelRegistry,
+}
+
+// Legacy scan tasks use (0, 0) for the whole file. An explicit 0..0 split is empty.
+fn task_byte_range(task: &FileScanTask) -> Option<Range<u64>> {
+    let start = task.start();
+    let length = task.length();
+    (start != 0 || length != 0).then(|| start..start.saturating_add(length))
 }
 
 // Borrow an existing selection, or enumerate all groups for a whole-file scan.
@@ -470,19 +478,15 @@ impl FileScanTaskReader {
         // equality delete files OR (there is a scan predicate AND row_selection_enabled),
         // since the only implemented method of applying positional deletes is
         // by using a `RowSelection`.
-        let mut selected_row_group_indices = None;
+        let mut selected_row_group_indices = task_byte_range(&task)
+            .map(|range| {
+                ArrowReader::filter_row_groups_by_byte_range(
+                    record_batch_stream_builder.metadata(),
+                    range,
+                )
+            })
+            .transpose()?;
         let mut row_selection = None;
-
-        // Filter row groups based on byte range from task.start and task.length.
-        // If both start and length are 0, read the entire file (backwards compatibility).
-        if task.start() != 0 || task.length() != 0 {
-            let byte_range_filtered_row_groups = ArrowReader::filter_row_groups_by_byte_range(
-                record_batch_stream_builder.metadata(),
-                task.start(),
-                task.length(),
-            )?;
-            selected_row_group_indices = Some(byte_range_filtered_row_groups);
-        }
 
         if let Some(predicate) = final_predicate {
             // Normalize NOT out of the predicate once for every consumer below. The
@@ -783,10 +787,12 @@ impl FileScanTaskReader {
             .bytes_read_counter()
             .fetch_add(task.file_size_in_bytes(), Ordering::Relaxed);
 
-        let mut read_builder =
-            ReadBuilder::new(model, self.file_io.new_input(task.data_file_path())?)
-                .project(read_schema)
-                .case_sensitive(task.case_sensitive());
+        let mut context = ReaderBuilderContext::new(self.file_io.new_input(task.data_file_path())?);
+        context.file_size_in_bytes = Some(task.file_size_in_bytes());
+        context.split = task_byte_range(&task);
+        let mut read_builder = ReadBuilder::new(model, context)
+            .project(read_schema)
+            .case_sensitive(task.case_sensitive());
 
         if task.data_file_format() == DataFileFormat::Parquet {
             read_builder = read_builder
@@ -798,9 +804,6 @@ impl FileScanTaskReader {
                     "iceberg.parquet.row-selection-enabled",
                     self.row_selection_enabled.to_string(),
                 );
-        }
-        if task.start() != 0 || task.length() != 0 {
-            read_builder = read_builder.split(task.start(), task.length());
         }
         if let Some(ref pred) = final_predicate {
             read_builder = read_builder.filter(pred.clone());

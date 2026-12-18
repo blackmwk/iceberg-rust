@@ -71,10 +71,8 @@ impl FileReaderBuilder for AvroReadBuilder {
         };
 
         let (ocf_bytes, mut current_row_pos) = match split {
-            Some((start, length)) if start != 0 || length != 0 => {
-                slice_ocf_by_byte_range(&raw_bytes, start, length)?
-            }
-            _ => (raw_bytes, 0i64),
+            Some(range) => slice_ocf_by_byte_range(&raw_bytes, range)?,
+            None => (raw_bytes, 0i64),
         };
 
         let mut reader_builder = AvroReaderBuilder::new();

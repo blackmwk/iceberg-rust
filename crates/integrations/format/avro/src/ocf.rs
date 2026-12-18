@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::ops::Range;
 
 use arrow_avro::compression::{CODEC_METADATA_KEY, CompressionCodec as AvroCompressionCodec};
 use arrow_avro::errors::AvroError;
@@ -76,13 +77,9 @@ fn skip_len_prefixed_bytes(bytes: &[u8], offset: &mut usize) -> Result<()> {
 }
 
 /// Parses an OCF file's header end offset and slices the blocks whose preceding
-/// 16-byte sync marker starts within `[start, start + length)`, returning the
+/// 16-byte sync marker starts within `range`, returning the
 /// reconstructed OCF bytes and the exact starting row offset of the slice.
-pub(super) fn slice_ocf_by_byte_range(
-    bytes: &[u8],
-    start: u64,
-    length: u64,
-) -> Result<(Bytes, i64)> {
+pub(super) fn slice_ocf_by_byte_range(bytes: &[u8], range: Range<u64>) -> Result<(Bytes, i64)> {
     if bytes.len() < OCF_MAGIC.len() + 1 + OCF_SYNC_SIZE || &bytes[..4] != OCF_MAGIC {
         return Err(Error::new(
             ErrorKind::DataInvalid,
@@ -116,7 +113,6 @@ pub(super) fn slice_ocf_by_byte_range(
         .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "Truncated Avro OCF sync marker"))?;
     let sync_marker = &bytes[header_sync_pos..header_end];
 
-    let end = start.saturating_add(length);
     let mut pos = header_end;
     let mut current_sync_pos = header_sync_pos as u64;
     let mut skipped_rows = 0i64;
@@ -143,9 +139,9 @@ pub(super) fn slice_ocf_by_byte_range(
             ));
         }
 
-        if current_sync_pos < start {
+        if current_sync_pos < range.start {
             skipped_rows += block_rows;
-        } else if current_sync_pos < end {
+        } else if current_sync_pos < range.end {
             if slice_start.is_none() {
                 slice_start = Some(block_start);
             }

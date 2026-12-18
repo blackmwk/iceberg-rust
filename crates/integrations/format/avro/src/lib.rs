@@ -25,7 +25,7 @@
 //! use iceberg_format_avro::AvroFormatModel;
 //!
 //! let registry = FormatModelRegistry::new();
-//! registry.register(AvroFormatModel)?;
+//! registry.register(AvroFormatModel::default())?;
 //! let table_builder = Table::builder().format_model_registry(registry);
 //! # Ok::<(), iceberg::Error>(())
 //! ```
@@ -43,6 +43,7 @@ pub use write::{AvroAppenderBuilder, AvroFileAppender};
 
 /// [`FormatModel`] for reading and writing Avro Object Container Files as Arrow [`RecordBatch`]es.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct AvroFormatModel;
 
 impl AvroFormatModel {
@@ -55,14 +56,14 @@ impl AvroFormatModel {
 impl FormatModel for AvroFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type ReaderBuilder = AvroReadBuilder;
+    type ReadBuilder = AvroReadBuilder;
     type AppenderBuilder = AvroAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Avro
     }
 
-    fn read_builder(&self) -> Self::ReaderBuilder {
+    fn read_builder(&self) -> Self::ReadBuilder {
         AvroReadBuilder
     }
 

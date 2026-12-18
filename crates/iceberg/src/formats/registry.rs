@@ -18,15 +18,14 @@
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use super::model::{DynFormatModelRef, FormatModel};
 use super::{
     AppenderBuilderContext, DataWriteBuilder, EqualityDeleteWriteBuilder, ModelAppenderBuilder,
-    PositionDeleteWriteBuilder, ReadBuilder,
+    PositionDeleteWriteBuilder, ReadBuilder, ReaderBuilderContext,
 };
 use crate::error::invalid_data;
-use crate::io::InputFile;
 use crate::spec::DataFileFormat;
 use crate::{Error, ErrorKind, Result};
 
@@ -111,15 +110,38 @@ impl FormatModelRegistry {
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        self.get_model(format)?.ok_or_else(|| {
+        let models = self.models();
+        Self::lookup(&models, format)?.ok_or_else(|| {
+            let mut formats = models
+                .keys()
+                .filter(|key| key.data_type_id == TypeId::of::<D>())
+                .map(|key| key.file_format.to_string())
+                .collect::<Vec<_>>();
+            formats.sort_unstable();
+            let detail = if models.is_empty() {
+                "The registry is empty.".to_owned()
+            } else if formats.is_empty() {
+                "No formats are registered for this data type.".to_owned()
+            } else {
+                format!(
+                    "Available formats for this data type are [{}].",
+                    formats.join(", ")
+                )
+            };
             Error::new(
                 ErrorKind::FeatureUnsupported,
                 format!(
-                    "Format model is not registered for format={format} and data_type={}",
+                    "Format model is not registered for format={format} and data_type={}. {detail}",
                     type_name::<D>()
                 ),
             )
         })
+    }
+
+    fn models(&self) -> RwLockReadGuard<'_, HashMap<FormatModelKey, RegisteredModel>> {
+        self.models
+            .read()
+            .expect("FormatModelRegistry lock poisoned")
     }
 
     pub(crate) fn get_model<D, S>(
@@ -130,15 +152,22 @@ impl FormatModelRegistry {
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
+        Self::lookup(&self.models(), format)
+    }
+
+    fn lookup<D, S>(
+        models: &HashMap<FormatModelKey, RegisteredModel>,
+        format: DataFileFormat,
+    ) -> Result<Option<DynFormatModelRef<D, S>>>
+    where
+        D: Send + 'static,
+        S: Send + Sync + 'static,
+    {
         let key = FormatModelKey {
             file_format: format,
             data_type_id: TypeId::of::<D>(),
         };
-        let guard = self
-            .models
-            .read()
-            .expect("FormatModelRegistry lock poisoned");
-        let Some(entry) = guard.get(&key) else {
+        let Some(entry) = models.get(&key) else {
             return Ok(None);
         };
         let schema_type_id = TypeId::of::<S>();
@@ -166,17 +195,17 @@ impl FormatModelRegistry {
             })
     }
 
-    /// Creates a [`ReadBuilder`] for `format` and `input_file`.
+    /// Creates a [`ReadBuilder`] for `format` and the supplied file context.
     pub fn read_builder<D, S>(
         &self,
         format: DataFileFormat,
-        input_file: InputFile,
+        context: ReaderBuilderContext<S>,
     ) -> Result<ReadBuilder<D, S>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        Ok(ReadBuilder::new(self.model::<D, S>(format)?, input_file))
+        Ok(ReadBuilder::new(self.model::<D, S>(format)?, context))
     }
 
     /// Creates a physical [`ModelAppenderBuilder`] for `format` and the supplied file context.
@@ -249,9 +278,9 @@ mod tests {
 
     use super::FormatModelRegistry;
     use crate::Catalog;
-    use crate::formats::AppenderBuilderContext;
     use crate::formats::dynamic::BoxFileAppender;
     use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
+    use crate::formats::{AppenderBuilderContext, ReaderBuilderContext};
     use crate::io::FileIO;
     use crate::memory::tests::{create_table_with_namespace, new_memory_catalog};
     use crate::spec::{DataFile, DataFileFormat, PartitionSpec, Schema};
@@ -288,19 +317,21 @@ mod tests {
     #[tokio::test]
     async fn registry_registers_custom_non_arrow_model_and_isolates_instances() {
         let isolated = FormatModelRegistry::new();
-        assert!(
-            isolated
-                .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
-                .is_err()
-        );
+        let empty = isolated
+            .model::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc)
+            .unwrap_err();
+        assert_eq!(empty.kind(), crate::ErrorKind::FeatureUnsupported);
+        assert!(empty.message().ends_with("The registry is empty."));
 
         isolated.register(CustomFormatModel).unwrap();
+        let wrong_type = isolated
+            .model::<(), CustomEngineSchema>(DataFileFormat::Orc)
+            .unwrap_err();
+        assert_eq!(wrong_type.kind(), crate::ErrorKind::FeatureUnsupported);
         assert_eq!(
-            isolated
-                .model::<(), CustomEngineSchema>(DataFileFormat::Orc)
-                .unwrap_err()
-                .kind(),
-            crate::ErrorKind::FeatureUnsupported,
+            wrong_type.message(),
+            "Format model is not registered for format=orc and data_type=(). \
+             No formats are registered for this data type."
         );
         assert_eq!(
             isolated
@@ -343,7 +374,7 @@ mod tests {
         let rows: Vec<CustomRow> = isolated
             .read_builder::<CustomRow, CustomEngineSchema>(
                 DataFileFormat::Orc,
-                file_io.new_input(path).unwrap(),
+                ReaderBuilderContext::new(file_io.new_input(path).unwrap()),
             )
             .unwrap()
             .project(schema)

@@ -13,7 +13,7 @@ pub async fn iceberg_format_avro::AvroFileAppender::close(self) -> iceberg::erro
 pub fn iceberg_format_avro::AvroFileAppender::current_row_num(&self) -> usize
 pub fn iceberg_format_avro::AvroFileAppender::current_written_size(&self) -> usize
 pub async fn iceberg_format_avro::AvroFileAppender::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::error::Result<()>
-pub struct iceberg_format_avro::AvroFormatModel
+#[non_exhaustive] pub struct iceberg_format_avro::AvroFormatModel
 impl iceberg_format_avro::AvroFormatModel
 pub fn iceberg_format_avro::AvroFormatModel::new() -> Self
 impl core::clone::Clone for iceberg_format_avro::AvroFormatModel
@@ -25,11 +25,11 @@ pub fn iceberg_format_avro::AvroFormatModel::fmt(&self, f: &mut core::fmt::Forma
 impl iceberg::formats::model::FormatModel for iceberg_format_avro::AvroFormatModel
 pub type iceberg_format_avro::AvroFormatModel::AppenderBuilder = iceberg_format_avro::AvroAppenderBuilder
 pub type iceberg_format_avro::AvroFormatModel::Data = arrow_array::record_batch::RecordBatch
-pub type iceberg_format_avro::AvroFormatModel::ReaderBuilder = iceberg_format_avro::AvroReadBuilder
+pub type iceberg_format_avro::AvroFormatModel::ReadBuilder = iceberg_format_avro::AvroReadBuilder
 pub type iceberg_format_avro::AvroFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
 pub fn iceberg_format_avro::AvroFormatModel::appender_builder(&self) -> Self::AppenderBuilder
 pub fn iceberg_format_avro::AvroFormatModel::format(&self) -> iceberg::spec::manifest::data_file::DataFileFormat
-pub fn iceberg_format_avro::AvroFormatModel::read_builder(&self) -> Self::ReaderBuilder
+pub fn iceberg_format_avro::AvroFormatModel::read_builder(&self) -> Self::ReadBuilder
 pub struct iceberg_format_avro::AvroReadBuilder
 impl iceberg::formats::read::FileReaderBuilder for iceberg_format_avro::AvroReadBuilder
 pub type iceberg_format_avro::AvroReadBuilder::Data = arrow_array::record_batch::RecordBatch

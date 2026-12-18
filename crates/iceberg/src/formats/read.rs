@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -52,8 +53,10 @@ pub type BoxFileReader<D, S> = Pin<Box<dyn FileReader<Data = D, Schema = S, Item
 pub struct ReaderBuilderContext<S> {
     /// File to read.
     pub input_file: InputFile,
-    /// Byte range as a start offset and length.
-    pub split: Option<(u64, u64)>,
+    /// Size of the entire input file in bytes, when known.
+    pub file_size_in_bytes: Option<u64>,
+    /// Half-open byte range to read, or `None` for the entire file.
+    pub split: Option<Range<u64>>,
     /// Iceberg projection, or the full file schema when omitted.
     pub projected_schema: Option<SchemaRef>,
     /// Optional engine representation of the projected data.
@@ -79,6 +82,7 @@ impl<S> ReaderBuilderContext<S> {
     pub fn new(input_file: InputFile) -> Self {
         Self {
             input_file,
+            file_size_in_bytes: None,
             split: None,
             projected_schema: None,
             engine_projection: None,
@@ -126,16 +130,13 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    pub(crate) fn new(model: DynFormatModelRef<D, S>, input_file: InputFile) -> Self {
-        Self {
-            model,
-            context: ReaderBuilderContext::new(input_file),
-        }
+    pub(crate) fn new(model: DynFormatModelRef<D, S>, context: ReaderBuilderContext<S>) -> Self {
+        Self { model, context }
     }
 
-    /// Restricts the read to the byte range `[start, start + length)`.
-    pub fn split(mut self, start: u64, length: u64) -> Self {
-        self.context.split = Some((start, length));
+    /// Restricts the read to a half-open byte range. An empty range selects no rows.
+    pub fn split(mut self, range: Range<u64>) -> Self {
+        self.context.split = Some(range);
         self
     }
 
@@ -166,19 +167,6 @@ where
     /// Sets a format-specific reader configuration property; unknown keys are ignored.
     pub fn set(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.context.properties.insert(key.into(), value.into());
-        self
-    }
-
-    /// Sets multiple format-specific reader configuration properties; unknown keys are ignored.
-    pub fn set_all<I, K, V>(mut self, properties: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: Into<String>,
-        V: Into<String>,
-    {
-        for (key, value) in properties {
-            self.context.properties.insert(key.into(), value.into());
-        }
         self
     }
 

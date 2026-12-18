@@ -25,7 +25,7 @@
 //! use iceberg_format_parquet::ParquetFormatModel;
 //!
 //! let registry = FormatModelRegistry::new();
-//! registry.register(ParquetFormatModel)?;
+//! registry.register(ParquetFormatModel::default())?;
 //! let table_builder = Table::builder().format_model_registry(registry);
 //! # Ok::<(), iceberg::Error>(())
 //! ```
@@ -42,6 +42,7 @@ pub use write::{ParquetAppenderBuilder, ParquetFileAppender};
 
 /// [`FormatModel`] for reading and writing Parquet files as Arrow [`RecordBatch`]es.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ParquetFormatModel;
 
 impl ParquetFormatModel {
@@ -54,14 +55,14 @@ impl ParquetFormatModel {
 impl FormatModel for ParquetFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type ReaderBuilder = ParquetReadBuilder;
+    type ReadBuilder = ParquetReadBuilder;
     type AppenderBuilder = ParquetAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
     }
 
-    fn read_builder(&self) -> Self::ReaderBuilder {
+    fn read_builder(&self) -> Self::ReadBuilder {
         ParquetReadBuilder
     }
 
