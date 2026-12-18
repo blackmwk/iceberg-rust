@@ -21,26 +21,87 @@
 //! filtering used for file splitting.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_schema::ArrowError;
-use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ArrowPredicateFn, RowFilter, RowSelection};
+use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
 use parquet::file::metadata::ParquetMetaData;
 use parquet::schema::types::SchemaDescriptor;
 
-use super::{ArrowReader, PredicateConverter};
+use super::{
+    ArrowFileReader, ArrowReader, ArrowReaderOptions, PredicateConverter,
+    residual_for_missing_fields_with_constants,
+};
 use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
 use crate::error::{Result, invalid_data};
 use crate::expr::BoundPredicate;
 use crate::expr::visitors::bound_predicate_visitor::visit;
 use crate::expr::visitors::page_index_evaluator::PageIndexEvaluator;
 use crate::expr::visitors::row_group_metrics_evaluator::RowGroupMetricsEvaluator;
-use crate::spec::{NestedFieldRef, Schema, Type, prune_columns};
+use crate::spec::{Literal, NestedFieldRef, Schema, Type, prune_columns};
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
-    pub(super) fn get_row_filter(
+    /// Applies an Iceberg predicate and prunes the candidate Parquet row groups and pages.
+    pub fn apply_parquet_predicate(
+        mut builder: ParquetRecordBatchStreamBuilder<ArrowFileReader>,
+        predicate: BoundPredicate,
+        schema: &Schema,
+        constants: &HashMap<i32, Literal>,
+        positional: bool,
+        mut row_groups: Option<Vec<usize>>,
+        options: &ArrowReaderOptions,
+    ) -> Result<ParquetRecordBatchStreamBuilder<ArrowFileReader>> {
+        let predicate = predicate.rewrite_not();
+        let (ids, field_map) = Self::build_field_id_set_and_map(
+            builder.parquet_schema(),
+            builder.schema(),
+            &predicate,
+            positional,
+        )?;
+        let predicate = residual_for_missing_fields_with_constants(
+            predicate, &ids, &field_map, schema, constants,
+        )?;
+        let filter = Self::get_row_filter(
+            &predicate,
+            builder.parquet_schema(),
+            &ids,
+            &field_map,
+            schema,
+        )?;
+        builder = builder.with_row_filter(filter);
+        if options.row_group_filtering_enabled() {
+            let candidates = row_groups
+                .take()
+                .unwrap_or_else(|| (0..builder.metadata().num_row_groups()).collect());
+            row_groups = Some(Self::get_selected_row_group_indices(
+                &predicate,
+                builder.metadata(),
+                &field_map,
+                schema,
+                &candidates,
+            )?);
+        }
+        if options.row_selection_enabled()
+            && let Some(selection) = Self::get_row_selection_for_filter_predicate(
+                &predicate,
+                builder.metadata(),
+                &row_groups,
+                &field_map,
+                schema,
+            )?
+        {
+            builder = builder.with_row_selection(selection);
+        }
+        if let Some(groups) = row_groups {
+            builder = builder.with_row_groups(groups);
+        }
+        Ok(builder)
+    }
+
+    pub(crate) fn get_row_filter(
         predicates: &BoundPredicate,
         parquet_schema: &SchemaDescriptor,
         iceberg_field_ids: &HashSet<i32>,
@@ -62,7 +123,7 @@ impl ArrowReader {
 
         // The converter that converts `BoundPredicates` to `ArrowPredicates`
         let mut converter = PredicateConverter {
-            parquet_schema,
+            parquet_schema: Some(parquet_schema),
             column_map: field_id_map,
             column_indices: &column_indices,
         };
@@ -91,7 +152,7 @@ impl ArrowReader {
         Ok(RowFilter::new(vec![Box::new(arrow_predicate)]))
     }
 
-    pub(super) fn get_selected_row_group_indices(
+    pub(crate) fn get_selected_row_group_indices(
         predicate: &BoundPredicate,
         parquet_metadata: &Arc<ParquetMetaData>,
         field_id_map: &HashMap<i32, usize>,
@@ -133,7 +194,7 @@ impl ArrowReader {
     /// filtering and the Arrow row filter still apply the predicate.
     ///
     /// `Ok(Some(empty))` case means that all rows were filtered by the predicate - returning zero rows
-    pub(super) fn get_row_selection_for_filter_predicate(
+    pub(crate) fn get_row_selection_for_filter_predicate(
         predicate: &BoundPredicate,
         parquet_metadata: &Arc<ParquetMetaData>,
         selected_row_groups: &Option<Vec<usize>>,
@@ -213,14 +274,12 @@ impl ArrowReader {
     /// each midpoint falls in exactly one task. This matches parquet-mr's `BlockMetaData`
     /// midpoint semantics. For a whole-file task (`start=0, length=fileSize`, as iceberg-rust's
     /// own planner emits) every midpoint lies in range, so all row groups are selected.
-    pub(super) fn filter_row_groups_by_byte_range(
+    pub fn filter_row_groups_by_byte_range(
         parquet_metadata: &Arc<ParquetMetaData>,
-        start: u64,
-        length: u64,
+        range: Range<u64>,
     ) -> Result<Vec<usize>> {
         let row_groups = parquet_metadata.row_groups();
         let mut selected = Vec::new();
-        let end = start + length;
 
         // Row groups are stored sequentially after the 4-byte magic header.
         let mut current_byte_offset = 4u64;
@@ -231,7 +290,7 @@ impl ArrowReader {
 
             // Half-open ownership: a midpoint on a task boundary belongs to the upper task,
             // so exactly one task ever claims a given row group.
-            if start <= row_group_midpoint && row_group_midpoint < end {
+            if range.contains(&row_group_midpoint) {
                 selected.push(idx);
             }
 

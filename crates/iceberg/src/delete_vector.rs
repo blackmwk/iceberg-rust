@@ -92,6 +92,10 @@ impl DeleteVector {
         self.inner.is_empty()
     }
 
+    pub(crate) fn contains(&self, pos: u64) -> bool {
+        self.inner.contains(pos)
+    }
+
     /// Returns the deleted positions as ascending, non-overlapping half-open ranges.
     ///
     /// Adjacent ranges may not be merged (a run is split at each 2^32 boundary), so callers

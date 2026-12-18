@@ -120,6 +120,19 @@ impl ParquetWriterBuilder {
         Ok(Self::new_with_match_mode(props, schema, FieldMatchMode::Id))
     }
 
+    /// Sets the user-defined entries in the Parquet footer.
+    pub fn with_key_value_metadata(
+        mut self,
+        metadata: Vec<parquet::file::metadata::KeyValue>,
+    ) -> Self {
+        self.props = self
+            .props
+            .into_builder()
+            .set_key_value_metadata(Some(metadata))
+            .build();
+        self
+    }
+
     /// Set the field match mode used to map Arrow fields to Iceberg fields.
     ///
     /// Defaults to [`FieldMatchMode::Id`]. Use [`FieldMatchMode::Name`] when the
@@ -133,6 +146,43 @@ impl ParquetWriterBuilder {
     pub fn with_encryption_manager(mut self, encryption_manager: Arc<EncryptionManager>) -> Self {
         self.encryption_manager = Some(encryption_manager);
         self
+    }
+
+    /// Builds a writer with the supplied file key, falling back to the configured encryption manager.
+    pub fn build_with_key_metadata(
+        &self,
+        output_file: OutputFile,
+        key_metadata: Option<StandardKeyMetadata>,
+    ) -> Result<ParquetWriter> {
+        let key_metadata = key_metadata.or_else(|| {
+            self.encryption_manager
+                .as_ref()
+                .map(|manager| manager.generate_key_metadata())
+        });
+        let mut props = self.props.clone();
+        // Like Java's `MetricsConfig.forPositionDelete`, keep full statistics for a position
+        // delete file. A truncated `file_path` has no exact bounds, so the file can no
+        // longer be matched to the one data file it references.
+        if self
+            .schema
+            .field_by_id(RESERVED_FIELD_ID_DELETE_FILE_PATH)
+            .is_some()
+        {
+            props = props
+                .into_builder()
+                .set_statistics_truncate_length(None)
+                .build();
+        }
+        let writer_properties = resolve_writer_properties(props, key_metadata.as_ref())?;
+        Ok(ParquetWriter {
+            schema: self.schema.clone(),
+            inner_writer: None,
+            writer_properties,
+            current_row_num: 0,
+            output_file,
+            nan_value_count_visitor: NanValueCountVisitor::new_with_match_mode(self.match_mode),
+            key_metadata,
+        })
     }
 }
 
@@ -170,34 +220,7 @@ impl FileWriterBuilder for ParquetWriterBuilder {
     type R = ParquetWriter;
 
     async fn build(&self, output_file: OutputFile) -> Result<Self::R> {
-        let key_metadata = self
-            .encryption_manager
-            .as_ref()
-            .map(|em| em.generate_key_metadata());
-        let mut props = self.props.clone();
-        // Like Java's `MetricsConfig.forPositionDelete`, keep full statistics for a position
-        // delete file. A truncated `file_path` has no exact bounds, so the file can no
-        // longer be matched to the one data file it references.
-        if self
-            .schema
-            .field_by_id(RESERVED_FIELD_ID_DELETE_FILE_PATH)
-            .is_some()
-        {
-            props = props
-                .into_builder()
-                .set_statistics_truncate_length(None)
-                .build();
-        }
-        let writer_properties = resolve_writer_properties(props, key_metadata.as_ref())?;
-        Ok(ParquetWriter {
-            schema: self.schema.clone(),
-            inner_writer: None,
-            writer_properties,
-            current_row_num: 0,
-            output_file,
-            nan_value_count_visitor: NanValueCountVisitor::new_with_match_mode(self.match_mode),
-            key_metadata,
-        })
+        self.build_with_key_metadata(output_file, None)
     }
 }
 
@@ -748,6 +771,43 @@ fn resolve_writer_properties(
         .build())
 }
 
+impl ParquetWriter {
+    async fn ensure_writer(&mut self) -> Result<&mut AsyncArrowWriter<AsyncFileWriter>> {
+        if self.inner_writer.is_none() {
+            let schema: ArrowSchemaRef = Arc::new(self.schema.as_ref().try_into()?);
+            let sink = AsyncFileWriter::new(self.output_file.writer().await?);
+            self.inner_writer = Some(
+                AsyncArrowWriter::try_new(sink, schema, Some(self.writer_properties.clone()))
+                    .map_err(|err| {
+                        Error::new(ErrorKind::Unexpected, "Failed to build parquet writer.")
+                            .with_source(err)
+                    })?,
+            );
+        }
+        Ok(self
+            .inner_writer
+            .as_mut()
+            .expect("writer initialized above"))
+    }
+
+    /// Finishes one Parquet file, including a valid empty file when no rows were written.
+    pub async fn close_file(mut self) -> Result<DataFileBuilder> {
+        let writer = self.ensure_writer().await?;
+        let metadata = writer.finish().await.map_err(|err| {
+            Error::new(ErrorKind::Unexpected, "Failed to finish parquet writer.").with_source(err)
+        })?;
+        let written_size = writer.bytes_written();
+        Self::parquet_to_data_file_builder(
+            self.schema,
+            Arc::new(metadata),
+            written_size,
+            self.output_file.location().to_string(),
+            self.nan_value_count_visitor.nan_value_counts,
+            self.key_metadata,
+        )
+    }
+}
+
 impl FileWriter for ParquetWriter {
     async fn write(&mut self, batch: &arrow_array::RecordBatch) -> Result<()> {
         // Skip empty batch
@@ -761,26 +821,7 @@ impl FileWriter for ParquetWriter {
         self.nan_value_count_visitor
             .compute(self.schema.clone(), batch_c)?;
 
-        // Lazy initialize the writer
-        let writer = if let Some(writer) = &mut self.inner_writer {
-            writer
-        } else {
-            let arrow_schema: ArrowSchemaRef = Arc::new(self.schema.as_ref().try_into()?);
-            let inner_writer = self.output_file.writer().await?;
-            let async_writer = AsyncFileWriter::new(inner_writer);
-            let writer = AsyncArrowWriter::try_new(
-                async_writer,
-                arrow_schema.clone(),
-                Some(self.writer_properties.clone()),
-            )
-            .map_err(|err| {
-                Error::new(ErrorKind::Unexpected, "Failed to build parquet writer.")
-                    .with_source(err)
-            })?;
-            self.inner_writer = Some(writer);
-            self.inner_writer.as_mut().unwrap()
-        };
-
+        let writer = self.ensure_writer().await?;
         writer.write(batch).await.map_err(|err| {
             Error::new(
                 ErrorKind::Unexpected,
@@ -792,39 +833,11 @@ impl FileWriter for ParquetWriter {
         Ok(())
     }
 
-    async fn close(mut self) -> Result<Vec<DataFileBuilder>> {
-        let mut writer = match self.inner_writer.take() {
-            Some(writer) => writer,
-            None => return Ok(vec![]),
-        };
-
-        let metadata = writer.finish().await.map_err(|err| {
-            Error::new(ErrorKind::Unexpected, "Failed to finish parquet writer.").with_source(err)
-        })?;
-
-        let written_size = writer.bytes_written();
-
-        if self.current_row_num == 0 {
-            self.output_file.delete().await.map_err(|err| {
-                Error::new(
-                    ErrorKind::Unexpected,
-                    "Failed to delete empty parquet file.",
-                )
-                .with_source(err)
-            })?;
-            Ok(vec![])
-        } else {
-            let parquet_metadata = Arc::new(metadata);
-
-            Ok(vec![Self::parquet_to_data_file_builder(
-                self.schema,
-                parquet_metadata,
-                written_size,
-                self.output_file.location().to_string(),
-                self.nan_value_count_visitor.nan_value_counts,
-                self.key_metadata,
-            )?])
+    async fn close(self) -> Result<Vec<DataFileBuilder>> {
+        if self.inner_writer.is_none() {
+            return Ok(vec![]);
         }
+        Ok(vec![self.close_file().await?])
     }
 }
 

@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 use crate::encryption::kms::KmsClientFactory;
 use crate::error::invalid_data;
+use crate::formats::FormatModelRegistry;
 use crate::io::StorageFactory;
 use crate::runtime::Runtime;
 use crate::spec::{
@@ -57,6 +58,12 @@ use crate::{Error, ErrorKind, Result};
 #[async_trait]
 #[cfg_attr(test, automock)]
 pub trait Catalog: Debug + Sync + Send {
+    /// Returns the format registry shared by this catalog and its tables.
+    ///
+    /// Each catalog starts with its own empty registry. New registrations are
+    /// visible to tables already created, registered, or loaded by this catalog.
+    fn format_model_registry(&self) -> &FormatModelRegistry;
+
     /// List namespaces inside the catalog.
     async fn list_namespaces(&self, parent: Option<&NamespaceIdent>)
     -> Result<Vec<NamespaceIdent>>;

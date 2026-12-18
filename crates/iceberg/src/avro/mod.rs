@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Avro related codes.
+//! Conversion between Iceberg and Avro schemas.
 mod deserializer;
 mod named_types;
 mod schema;
@@ -23,7 +23,7 @@ pub(crate) use deserializer::Resolved;
 pub(crate) use named_types::define_named_types_once;
 #[cfg(test)]
 pub(crate) use named_types::define_named_types_repeatedly;
-pub(crate) use schema::*;
+pub use schema::schema_to_avro_schema;
 
 /// Creates an Avro writer with deflate compression.
 pub(crate) fn new_writer<W: std::io::Write>(
