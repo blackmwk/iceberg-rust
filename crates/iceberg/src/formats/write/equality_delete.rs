@@ -16,12 +16,10 @@
 // under the License.
 
 use std::fmt;
-use std::sync::Arc;
 
-use super::content::ModelFileOpener;
 use super::{
-    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, FileAppender,
-    ModelAppender, ModelWriteBuilder, RollingFileAppender, resolve_partition_metadata,
+    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DynFormatModelRef,
+    FileAppender, ModelAppenderBuilder, RollingFileAppender, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -37,8 +35,7 @@ use crate::writer::file_writer::location_generator::{
 
 /// Configures a single equality delete file.
 pub struct EqualityDeleteWriteBuilder<D, S = ()> {
-    model_builder: ModelWriteBuilder<D, S>,
-    schema: Option<SchemaRef>,
+    model_builder: ModelAppenderBuilder<D, S>,
     equality_field_ids: Option<Vec<i32>>,
     spec: Option<PartitionSpec>,
     partition: Option<Struct>,
@@ -57,10 +54,9 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    pub(crate) fn new(model_builder: ModelWriteBuilder<D, S>) -> Self {
+    pub(crate) fn new(model_builder: ModelAppenderBuilder<D, S>) -> Self {
         Self {
             model_builder: model_builder.content(DataContentType::EqualityDeletes),
-            schema: None,
             equality_field_ids: None,
             spec: None,
             partition: None,
@@ -70,7 +66,6 @@ where
 
     /// Sets the Iceberg schema of the equality delete file.
     pub fn schema(mut self, schema: SchemaRef) -> Self {
-        self.schema = Some(schema.clone());
         self.model_builder = self.model_builder.schema(schema);
         self
     }
@@ -167,13 +162,14 @@ where
     pub async fn build(
         self,
     ) -> Result<impl FileAppender<Data = D, Output = DataFile> + fmt::Debug> {
-        let schema = self
-            .schema
-            .ok_or_else(|| invalid_data!("Schema must be set for EqualityDeleteWriteBuilder"))?;
+        let schema =
+            self.model_builder.context.schema.as_ref().ok_or_else(|| {
+                invalid_data!("Schema must be set for EqualityDeleteWriteBuilder")
+            })?;
         let equality_field_ids = self.equality_field_ids.ok_or_else(|| {
             invalid_data!("Equality delete field ids must be set for EqualityDeleteWriteBuilder")
         })?;
-        validate_equality_field_types(&equality_field_ids, &schema)?;
+        validate_equality_field_types(&equality_field_ids, schema)?;
         let metadata = resolve_partition_metadata(
             self.spec.as_ref(),
             self.partition,
@@ -281,7 +277,7 @@ pub struct EqualityDeleteWriterBuilder<
     L = DefaultLocationGenerator,
     N = DefaultFileNameGenerator,
 > {
-    config: Arc<ContentWriterConfig<D, S, L, N>>,
+    config: ContentWriterConfig<D, S, L, N>,
     schema: SchemaRef,
     sort_order: Option<SortOrder>,
     equality_ids: Vec<i32>,
@@ -295,9 +291,12 @@ impl<D, S, L, N> EqualityDeleteWriterBuilder<D, S, L, N> {
         equality_ids: impl IntoIterator<Item = i32>,
     ) -> Self {
         let equality_ids = equality_ids.into_iter().collect::<Vec<_>>();
-        config.metadata.extend(delete_metadata(&equality_ids));
+        config
+            .context
+            .metadata
+            .extend(delete_metadata(&equality_ids));
         Self {
-            config: Arc::new(config),
+            config,
             schema,
             sort_order: None,
             equality_ids,
@@ -314,12 +313,11 @@ impl<D, S, L, N> EqualityDeleteWriterBuilder<D, S, L, N> {
 impl<D, S, L, N> ContentWriterBuilder for EqualityDeleteWriterBuilder<D, S, L, N>
 where
     D: Send + Sync + 'static,
-    S: Send + Sync + 'static,
+    S: Clone + Send + Sync + 'static,
     L: LocationGenerator,
     N: FileNameGenerator,
 {
-    type Writer =
-        EqualityDeleteWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S, L, N>>>;
+    type Writer = EqualityDeleteWriter<RollingFileAppender<DynFormatModelRef<D, S>, L, N>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
         let metadata =

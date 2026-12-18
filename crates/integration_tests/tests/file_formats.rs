@@ -33,10 +33,10 @@ use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::encryption::{AesKeySize, SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
 use iceberg::formats::{
-    ClusteredWriter, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DataWriterBuilder,
-    EqualityDeleteWriterBuilder, FanoutWriter, FileAppender, FileAppenderBuilder,
-    FileReaderBuilder, FormatModel, FormatModelRegistry, PartitionedWriter,
-    PositionDeleteWriterBuilder, ReaderBuilderContext, WriterBuilderContext,
+    AppenderBuilderContext, ClusteredWriter, ContentWriter, ContentWriterBuilder,
+    ContentWriterConfig, DataWriterBuilder, EqualityDeleteWriterBuilder, FanoutWriter,
+    FileAppender, FileAppenderBuilder, FileReaderBuilder, FormatModel, FormatModelRegistry,
+    PartitionedWriter, PositionDeleteWriterBuilder, ReaderBuilderContext, RollingFileAppender,
 };
 use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
@@ -53,8 +53,8 @@ use iceberg::writer::file_writer::location_generator::{
     DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
 };
 use iceberg::{Catalog, CatalogBuilder, ErrorKind, NamespaceIdent, TableCreation};
-use iceberg_format_avro::{AvroFormatModel, AvroWriteBuilder};
-use iceberg_format_parquet::{ParquetFormatModel, ParquetWriteBuilder};
+use iceberg_format_avro::{AvroAppenderBuilder, AvroFormatModel};
+use iceberg_format_parquet::{ParquetAppenderBuilder, ParquetFormatModel};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use rstest::rstest;
@@ -334,7 +334,7 @@ async fn data_writer_and_read_builder_roundtrip_primitives_and_nested_types(
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -388,7 +388,7 @@ async fn data_writer_coerces_engine_schema_and_engine_projection_widens_output(
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -439,7 +439,7 @@ async fn data_writer_empty_file_roundtrips_zero_rows(#[case] format: DataFileFor
     let writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -478,7 +478,7 @@ async fn data_writer_partition_validation_and_metadata(#[case] format: DataFileF
     let no_schema_err = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output("memory:///err/no_schema").unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), "memory:///err/no_schema"),
         )
         .unwrap()
         .build()
@@ -496,7 +496,7 @@ async fn data_writer_partition_validation_and_metadata(#[case] format: DataFileF
     let missing_part_err = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output("memory:///err/missing_part").unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), "memory:///err/missing_part"),
         )
         .unwrap()
         .schema(schema.clone())
@@ -510,7 +510,7 @@ async fn data_writer_partition_validation_and_metadata(#[case] format: DataFileF
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -542,7 +542,7 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(write_schema.clone())
@@ -659,7 +659,7 @@ async fn equality_delete_writer_sets_metadata_and_validates_field_ids(
         let err = registry
             .equality_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
                 format,
-                file_io.new_output("memory:///eq/bad").unwrap(),
+                AppenderBuilderContext::new(file_io.clone(), "memory:///eq/bad"),
             )
             .unwrap()
             .schema(schema.clone())
@@ -675,7 +675,7 @@ async fn equality_delete_writer_sets_metadata_and_validates_field_ids(
     let mut writer = registry
         .equality_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(eq_schema.clone())
@@ -714,7 +714,7 @@ async fn position_delete_writer_roundtrips_and_populates_referenced_data_file(
     let mut single_writer = registry
         .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&single_path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &single_path),
         )
         .unwrap()
         .build()
@@ -753,7 +753,7 @@ async fn position_delete_writer_roundtrips_and_populates_referenced_data_file(
     let mut multi_writer = registry
         .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&multi_path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &multi_path),
         )
         .unwrap()
         .build()
@@ -787,7 +787,7 @@ async fn writer_overwrite_default_rejects_existing_file_and_overwrite_replaces_i
     let mut w1 = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -802,7 +802,7 @@ async fn writer_overwrite_default_rejects_existing_file_and_overwrite_replaces_i
     let err = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -814,7 +814,7 @@ async fn writer_overwrite_default_rejects_existing_file_and_overwrite_replaces_i
     let mut w2 = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -860,7 +860,7 @@ async fn writer_properties_and_custom_file_metadata_persist(
     let bad_err = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -873,7 +873,7 @@ async fn writer_properties_and_custom_file_metadata_persist(
     let bad_delete_codec = registry
         .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .set(codec_key, codec_val)
@@ -889,7 +889,7 @@ async fn writer_properties_and_custom_file_metadata_persist(
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -934,11 +934,12 @@ async fn writer_properties_and_custom_file_metadata_persist(
 #[case::avro(DataFileFormat::Avro)]
 #[tokio::test]
 async fn data_writer_rejects_aad_prefix_without_key(#[case] format: DataFileFormat) {
-    let output = FileIO::new_with_memory()
-        .new_output(format!("memory:///enc/missing-key.{format}"))
-        .unwrap();
+    let context = AppenderBuilderContext::new(
+        FileIO::new_with_memory(),
+        format!("memory:///enc/missing-key.{format}"),
+    );
     let err = format_registry()
-        .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, output)
+        .data_write_builder::<RecordBatch, ArrowSchemaRef>(format, context)
         .unwrap()
         .schema(simple_schema())
         .with_aad_prefix(b"prefix".as_slice())
@@ -967,7 +968,7 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
     let mut w1 = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path_km).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path_km),
         )
         .unwrap()
         .schema(schema.clone())
@@ -1006,7 +1007,7 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
     let mut w2 = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path_raw).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path_raw),
         )
         .unwrap()
         .schema(schema.clone())
@@ -1047,7 +1048,7 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             format,
-            file_io.new_output(&path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -1239,23 +1240,59 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
 }
 
 #[rstest]
-#[case::parquet(ParquetWriteBuilder, DataFileFormat::Parquet)]
-#[case::avro(AvroWriteBuilder, DataFileFormat::Avro)]
+#[case::parquet(ParquetAppenderBuilder)]
+#[case::avro(AvroAppenderBuilder)]
+#[tokio::test]
+async fn appender_builder_uses_the_storage_from_each_context(
+    #[case] builder: impl FileAppenderBuilder<Data = RecordBatch, Schema = ArrowSchemaRef>,
+) -> iceberg::Result<()> {
+    let path = "memory:///data";
+    let first = FileIO::new_with_memory();
+    let second = FileIO::new_with_memory();
+    let mut context = AppenderBuilderContext::new(first.clone(), path);
+    context.schema = Some(simple_schema());
+    builder.build(context.clone()).await?.close().await?;
+    assert!(first.exists(path).await?);
+    assert!(!second.exists(path).await?);
+
+    context.file_io = second.clone();
+    builder.build(context).await?.close().await?;
+    assert!(second.exists(path).await?);
+    Ok(())
+}
+
+#[rstest]
+#[case::parquet(ParquetAppenderBuilder, DataFileFormat::Parquet)]
+#[case::avro(AvroAppenderBuilder, DataFileFormat::Avro)]
 #[tokio::test]
 async fn typed_builders_roll_physical_appenders_without_a_registry(
     #[case] builder: impl FileAppenderBuilder<Data = RecordBatch, Schema = ArrowSchemaRef>,
     #[case] format: DataFileFormat,
+    #[values(false, true)] use_key_metadata: bool,
 ) -> iceberg::Result<()> {
     let io = FileIO::new_with_memory();
     let schema = simple_schema();
-    let paths = ["memory:///first", "memory:///second"];
-    let context = async |path: &'static str| {
-        let mut context = WriterBuilderContext::new(io.new_output(path)?);
-        context.schema = Some(schema.clone());
-        Ok(context)
-    };
-    let mut outputs = paths.into_iter();
-    let mut appender = builder.build_rolling(1, || context(outputs.next().unwrap()));
+    let paths = [
+        format!("memory:///data/part-00000.{format}"),
+        format!("memory:///data/part-00001.{format}"),
+    ];
+    let mut context = AppenderBuilderContext::new(io.clone(), "memory:///template");
+    context.schema = Some(schema.clone());
+    let key = SecureKey::generate(AesKeySize::Bits256);
+    if use_key_metadata {
+        context.key_metadata =
+            Some(StandardKeyMetadata::from(key.clone()).with_aad_prefix(b"template"));
+    } else {
+        context.encryption_key = Some(key.clone());
+        context.aad_prefix = Some(b"template".as_slice().into());
+    }
+    let mut appender = RollingFileAppender::from_builder(
+        builder,
+        context,
+        DefaultLocationGenerator::with_data_location("memory:///data".into()),
+        DefaultFileNameGenerator::new("part".into(), None, format),
+        1,
+    );
     for id in [1, 2] {
         appender
             .write(&simple_batch(&schema, vec![id], vec![None]))
@@ -1267,14 +1304,52 @@ async fn typed_builders_roll_physical_appenders_without_a_registry(
     }
     let files = appender.close().await?;
     assert_eq!(files.len(), paths.len());
+    let mut keys = Vec::new();
     for (builder, path) in files.into_iter().zip(paths) {
         let file = builder.build().unwrap();
         assert_eq!(
             (file.file_path(), file.file_format(), file.record_count()),
-            (path, format, 1)
+            (path.as_str(), format, 1)
         );
         assert!(io.exists(path).await?);
+        let metadata = StandardKeyMetadata::decode(file.key_metadata().unwrap())?;
+        assert_eq!(metadata.encryption_key().key_size(), AesKeySize::Bits256);
+        assert_ne!(metadata.encryption_key(), &key);
+        assert_ne!(metadata.aad_prefix().unwrap(), b"template");
+        keys.push(metadata);
     }
+    assert_ne!(keys[0].encryption_key(), keys[1].encryption_key());
+    assert_ne!(keys[0].aad_prefix(), keys[1].aad_prefix());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rolling_preserves_completed_files_when_the_next_path_exists() -> iceberg::Result<()> {
+    let io = FileIO::new_with_memory();
+    let format = DataFileFormat::Parquet;
+    let existing = "memory:///data/part-00001.parquet";
+    io.new_output(existing)?.write("existing".into()).await?;
+    let schema = simple_schema();
+    let mut context = AppenderBuilderContext::new(io.clone(), "memory:///template");
+    context.schema = Some(schema.clone());
+    let mut appender = RollingFileAppender::from_builder(
+        ParquetAppenderBuilder,
+        context,
+        DefaultLocationGenerator::with_data_location("memory:///data".into()),
+        DefaultFileNameGenerator::new("part".into(), None, format),
+        1,
+    );
+    let batch = simple_batch(&schema, vec![1], vec![None]);
+    appender.write(&batch).await?;
+    let err = appender.write(&batch).await.unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::PreconditionFailed);
+    let files = appender.close().await?;
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].build().unwrap().file_path(),
+        "memory:///data/part-00000.parquet"
+    );
+    assert_eq!(io.new_input(existing)?.read().await?, "existing");
     Ok(())
 }
 
@@ -1750,7 +1825,7 @@ impl FormatModel for TrackingParquetModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
     type ReaderBuilder = TrackingReadBuilder;
-    type WriterBuilder = <ParquetFormatModel as FormatModel>::WriterBuilder;
+    type AppenderBuilder = <ParquetFormatModel as FormatModel>::AppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
@@ -1760,8 +1835,8 @@ impl FormatModel for TrackingParquetModel {
         TrackingReadBuilder(self.reads.clone())
     }
 
-    fn write_builder(&self) -> Self::WriterBuilder {
-        ParquetFormatModel.write_builder()
+    fn appender_builder(&self) -> Self::AppenderBuilder {
+        ParquetFormatModel.appender_builder()
     }
 }
 
@@ -1811,7 +1886,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
     let mut pq_writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             DataFileFormat::Parquet,
-            file_io.new_output(&parquet_path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &parquet_path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -1833,7 +1908,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .format_model_registry()
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
             DataFileFormat::Avro,
-            file_io.new_output(&avro_path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &avro_path),
         )
         .unwrap()
         .schema(schema.clone())
@@ -1864,7 +1939,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
     let mut eq_writer = registry
         .equality_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
             DataFileFormat::Avro,
-            file_io.new_output(&eq_del_path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &eq_del_path),
         )
         .unwrap()
         .schema(eq_del_schema.clone())
@@ -1890,7 +1965,7 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
     let mut pos_writer = registry
         .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
             pos_format,
-            file_io.new_output(&pos_del_path).unwrap(),
+            AppenderBuilderContext::new(file_io.clone(), &pos_del_path),
         )
         .unwrap()
         .build()

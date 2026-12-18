@@ -21,8 +21,8 @@ use std::task::{Context, Poll};
 use futures::Stream;
 
 use super::{
-    FileAppender, FileAppenderBuilder, FileReader, FileReaderBuilder, FormatModel,
-    ReaderBuilderContext, WriterBuilderContext,
+    AppenderBuilderContext, FileAppender, FileAppenderBuilder, FileReader, FileReaderBuilder,
+    FormatModel, ReaderBuilderContext,
 };
 use crate::io::OutputFile;
 use crate::spec::{DataContentType, DataFileBuilder, DataFileFormat, Struct};
@@ -30,7 +30,7 @@ use crate::spec::{DataContentType, DataFileBuilder, DataFileFormat, Struct};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CustomRow(pub(super) i64);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CustomEngineSchema;
 
 #[derive(Debug)]
@@ -83,7 +83,7 @@ impl FileReaderBuilder for CustomReadBuilder {
     }
 }
 
-pub(super) struct CustomWriteBuilder;
+pub(super) struct CustomAppenderBuilder;
 
 pub(super) struct CustomAppender {
     output_file: OutputFile,
@@ -128,17 +128,17 @@ impl FileAppender for CustomAppender {
     }
 }
 
-impl FileAppenderBuilder for CustomWriteBuilder {
+impl FileAppenderBuilder for CustomAppenderBuilder {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
-    type Writer = CustomAppender;
+    type Appender = CustomAppender;
 
     async fn build(
         &self,
-        context: WriterBuilderContext<Self::Schema>,
-    ) -> crate::Result<Self::Writer> {
+        context: AppenderBuilderContext<Self::Schema>,
+    ) -> crate::Result<Self::Appender> {
         Ok(CustomAppender {
-            output_file: context.output_file,
+            output_file: context.file_io.new_output(context.output_path)?,
             rows: Vec::new(),
         })
     }
@@ -148,7 +148,7 @@ impl FormatModel for CustomFormatModel {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
     type ReaderBuilder = CustomReadBuilder;
-    type WriterBuilder = CustomWriteBuilder;
+    type AppenderBuilder = CustomAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Orc
@@ -157,7 +157,7 @@ impl FormatModel for CustomFormatModel {
     fn read_builder(&self) -> Self::ReaderBuilder {
         CustomReadBuilder
     }
-    fn write_builder(&self) -> Self::WriterBuilder {
-        CustomWriteBuilder
+    fn appender_builder(&self) -> Self::AppenderBuilder {
+        CustomAppenderBuilder
     }
 }

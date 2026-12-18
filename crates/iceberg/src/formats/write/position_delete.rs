@@ -16,12 +16,10 @@
 // under the License.
 
 use std::fmt;
-use std::sync::Arc;
 
-use super::content::ModelFileOpener;
 use super::{
-    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, FileAppender,
-    ModelAppender, ModelWriteBuilder, RollingFileAppender, resolve_partition_metadata,
+    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DynFormatModelRef,
+    FileAppender, ModelAppenderBuilder, RollingFileAppender, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -37,7 +35,7 @@ use crate::writer::file_writer::location_generator::{
 
 /// Configures a single position delete file.
 pub struct PositionDeleteWriteBuilder<D, S = ()> {
-    model_builder: ModelWriteBuilder<D, S>,
+    model_builder: ModelAppenderBuilder<D, S>,
     spec: Option<PartitionSpec>,
     partition: Option<Struct>,
 }
@@ -54,7 +52,7 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    pub(crate) fn new(model_builder: ModelWriteBuilder<D, S>) -> Self {
+    pub(crate) fn new(model_builder: ModelAppenderBuilder<D, S>) -> Self {
         Self {
             model_builder: model_builder
                 .content(DataContentType::PositionDeletes)
@@ -173,30 +171,28 @@ pub struct PositionDeleteWriterBuilder<
     L = DefaultLocationGenerator,
     N = DefaultFileNameGenerator,
 > {
-    config: Arc<ContentWriterConfig<D, S, L, N>>,
+    config: ContentWriterConfig<D, S, L, N>,
 }
 
 impl<D, S, L, N> PositionDeleteWriterBuilder<D, S, L, N> {
     /// Configures position delete files for this write.
     pub fn new(mut config: ContentWriterConfig<D, S, L, N>) -> Self {
         config
+            .context
             .metadata
             .insert("delete-type".into(), "position".into());
-        Self {
-            config: Arc::new(config),
-        }
+        Self { config }
     }
 }
 
 impl<D, S, L, N> ContentWriterBuilder for PositionDeleteWriterBuilder<D, S, L, N>
 where
     D: Send + Sync + 'static,
-    S: Send + Sync + 'static,
+    S: Clone + Send + Sync + 'static,
     L: LocationGenerator,
     N: FileNameGenerator,
 {
-    type Writer =
-        PositionDeleteWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S, L, N>>>;
+    type Writer = PositionDeleteWriter<RollingFileAppender<DynFormatModelRef<D, S>, L, N>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
         let metadata = ContentMetadata::for_partition(partition.as_ref(), None)?;

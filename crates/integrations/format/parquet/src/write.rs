@@ -22,7 +22,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef as ArrowSchemaRef;
 use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::formats::{
-    FileAppender, FileAppenderBuilder, WriterBuilderContext, ensure_output_writable,
+    AppenderBuilderContext, FileAppender, FileAppenderBuilder, ensure_output_writable,
     resolve_encryption_key_metadata,
 };
 use iceberg::spec::{DataContentType, DataFileBuilder, SchemaRef, TableProperties};
@@ -35,7 +35,7 @@ use iceberg::{Error, ErrorKind, Result};
 use parquet::file::metadata::KeyValue;
 
 /// Opens single-file Parquet writers for Arrow record batches.
-pub struct ParquetWriteBuilder;
+pub struct ParquetAppenderBuilder;
 
 const DELETE_PROPERTY_OVERRIDES: &[(&str, &str)] = &[
     (
@@ -92,14 +92,29 @@ fn parquet_writer_builder(
     Ok(builder)
 }
 
-impl FileAppenderBuilder for ParquetWriteBuilder {
+impl FileAppenderBuilder for ParquetAppenderBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type Writer = ParquetFileAppender;
+    type Appender = ParquetFileAppender;
 
-    async fn build(&self, context: WriterBuilderContext<Self::Schema>) -> Result<Self::Writer> {
-        let WriterBuilderContext {
-            output_file,
+    async fn build(&self, context: AppenderBuilderContext<Self::Schema>) -> Result<Self::Appender> {
+        ParquetFileAppender::new(context).await
+    }
+}
+
+/// Appends Arrow record batches to one Parquet file.
+pub struct ParquetFileAppender {
+    writer: ParquetWriter,
+    target_arrow_schema: ArrowSchemaRef,
+    engine_schema: Option<ArrowSchemaRef>,
+    content: DataContentType,
+}
+
+impl ParquetFileAppender {
+    async fn new(context: AppenderBuilderContext<ArrowSchemaRef>) -> Result<Self> {
+        let AppenderBuilderContext {
+            file_io,
+            output_path,
             schema,
             engine_schema,
             content,
@@ -131,27 +146,20 @@ impl FileAppenderBuilder for ParquetWriteBuilder {
             }
         };
 
+        let output_file = file_io.new_output(output_path)?;
         ensure_output_writable(&output_file, overwrite).await?;
         let target_arrow_schema = Arc::new(schema_to_arrow_schema(&schema)?);
         let builder = parquet_writer_builder(properties, metadata, content, schema)?;
         let key_metadata =
             resolve_encryption_key_metadata(key_metadata, encryption_key, aad_prefix)?;
         let writer = builder.build_with_key_metadata(output_file, key_metadata)?;
-        Ok(ParquetFileAppender {
+        Ok(Self {
             writer,
             target_arrow_schema,
             engine_schema,
             content,
         })
     }
-}
-
-/// Appends Arrow record batches to one Parquet file.
-pub struct ParquetFileAppender {
-    writer: ParquetWriter,
-    target_arrow_schema: ArrowSchemaRef,
-    engine_schema: Option<ArrowSchemaRef>,
-    content: DataContentType,
 }
 
 impl FileAppender for ParquetFileAppender {

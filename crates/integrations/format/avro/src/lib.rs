@@ -39,7 +39,7 @@ use arrow_schema::SchemaRef as ArrowSchemaRef;
 use iceberg::formats::FormatModel;
 use iceberg::spec::DataFileFormat;
 pub use read::AvroReadBuilder;
-pub use write::{AvroFileAppender, AvroWriteBuilder};
+pub use write::{AvroAppenderBuilder, AvroFileAppender};
 
 /// [`FormatModel`] for reading and writing Avro Object Container Files as Arrow [`RecordBatch`]es.
 #[derive(Clone, Debug, Default)]
@@ -56,7 +56,7 @@ impl FormatModel for AvroFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
     type ReaderBuilder = AvroReadBuilder;
-    type WriterBuilder = AvroWriteBuilder;
+    type AppenderBuilder = AvroAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Avro
@@ -66,7 +66,7 @@ impl FormatModel for AvroFormatModel {
         AvroReadBuilder
     }
 
-    fn write_builder(&self) -> Self::WriterBuilder {
-        AvroWriteBuilder
+    fn appender_builder(&self) -> Self::AppenderBuilder {
+        AvroAppenderBuilder
     }
 }

@@ -16,12 +16,10 @@
 // under the License.
 
 use std::fmt;
-use std::sync::Arc;
 
-use super::content::ModelFileOpener;
 use super::{
-    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, FileAppender,
-    ModelAppender, ModelWriteBuilder, RollingFileAppender, resolve_partition_metadata,
+    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DynFormatModelRef,
+    FileAppender, ModelAppenderBuilder, RollingFileAppender, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
@@ -36,8 +34,7 @@ use crate::writer::file_writer::location_generator::{
 
 /// Configures a single data file.
 pub struct DataWriteBuilder<D, S = ()> {
-    model_builder: ModelWriteBuilder<D, S>,
-    schema: Option<SchemaRef>,
+    model_builder: ModelAppenderBuilder<D, S>,
     spec: Option<PartitionSpec>,
     partition: Option<Struct>,
     sort_order: Option<SortOrder>,
@@ -54,10 +51,9 @@ where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    pub(crate) fn new(model_builder: ModelWriteBuilder<D, S>) -> Self {
+    pub(crate) fn new(model_builder: ModelAppenderBuilder<D, S>) -> Self {
         Self {
             model_builder: model_builder.content(DataContentType::Data),
-            schema: None,
             spec: None,
             partition: None,
             sort_order: None,
@@ -66,7 +62,6 @@ where
 
     /// Sets the Iceberg schema of the data file.
     pub fn schema(mut self, schema: SchemaRef) -> Self {
-        self.schema = Some(schema.clone());
         self.model_builder = self.model_builder.schema(schema);
         self
     }
@@ -157,7 +152,7 @@ where
     pub async fn build(
         self,
     ) -> Result<impl FileAppender<Data = D, Output = DataFile> + fmt::Debug> {
-        if self.schema.is_none() {
+        if self.model_builder.context.schema.is_none() {
             return Err(invalid_data!("Schema must be set for DataWriteBuilder"));
         }
         let metadata = resolve_partition_metadata(
@@ -174,7 +169,7 @@ where
 /// Builds a data writer for each requested partition.
 pub struct DataWriterBuilder<D, S = (), L = DefaultLocationGenerator, N = DefaultFileNameGenerator>
 {
-    config: Arc<ContentWriterConfig<D, S, L, N>>,
+    config: ContentWriterConfig<D, S, L, N>,
     schema: SchemaRef,
     sort_order: Option<SortOrder>,
 }
@@ -183,7 +178,7 @@ impl<D, S, L, N> DataWriterBuilder<D, S, L, N> {
     /// Configures data files for this write.
     pub fn new(config: ContentWriterConfig<D, S, L, N>, schema: SchemaRef) -> Self {
         Self {
-            config: Arc::new(config),
+            config,
             schema,
             sort_order: None,
         }
@@ -199,11 +194,11 @@ impl<D, S, L, N> DataWriterBuilder<D, S, L, N> {
 impl<D, S, L, N> ContentWriterBuilder for DataWriterBuilder<D, S, L, N>
 where
     D: Send + Sync + 'static,
-    S: Send + Sync + 'static,
+    S: Clone + Send + Sync + 'static,
     L: LocationGenerator,
     N: FileNameGenerator,
 {
-    type Writer = DataWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S, L, N>>>;
+    type Writer = DataWriter<RollingFileAppender<DynFormatModelRef<D, S>, L, N>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
         let metadata =

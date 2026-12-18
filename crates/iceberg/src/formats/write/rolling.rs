@@ -15,72 +15,140 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::future::Future;
+use std::sync::Arc;
 
-use super::FileAppender;
+use super::{AppenderBuilderContext, FileAppender, FileAppenderBuilder};
 use crate::Result;
-use crate::spec::DataFileBuilder;
+use crate::encryption::{AesKeySize, StandardKeyMetadata};
+use crate::spec::{DataFileBuilder, PartitionKey};
+use crate::writer::file_writer::location_generator::{FileNameGenerator, LocationGenerator};
 
-pub(super) trait OpenFile<W>: Send {
-    fn open(&mut self) -> impl Future<Output = Result<W>> + Send;
+pub(super) struct FilePaths<L, N> {
+    location_generator: L,
+    file_name_generator: N,
 }
 
-impl<W, F, Fut> OpenFile<W> for F
-where
-    F: FnMut() -> Fut + Send,
-    Fut: Future<Output = Result<W>> + Send,
-{
-    fn open(&mut self) -> impl Future<Output = Result<W>> + Send {
-        self()
+impl<L: LocationGenerator, N: FileNameGenerator> FilePaths<L, N> {
+    pub(super) fn new(location_generator: L, file_name_generator: N) -> Self {
+        Self {
+            location_generator,
+            file_name_generator,
+        }
+    }
+
+    fn next(&self, key: Option<&PartitionKey>) -> String {
+        let name = self.file_name_generator.generate_file_name();
+        self.location_generator.generate_location(key, &name)
     }
 }
 
 /// Appends whole records or batches to a sequence of files with an approximate size target.
-///
-/// [`FileAppender::rolling`] calls the factory on the first write to each file.
-/// Use the same partition and content settings, a distinct output path, and
-/// fresh encryption material for each file.
-pub struct RollingFileAppender<W: FileAppender<Output = DataFileBuilder>, F> {
+pub struct RollingFileAppender<B: FileAppenderBuilder, L, N> {
+    builder: B,
+    context: AppenderBuilderContext<B::Schema>,
+    paths: Arc<FilePaths<L, N>>,
+    partition: Option<PartitionKey>,
     target_bytes: usize,
-    opener: F,
-    current: Option<W>,
+    encryption: Option<AesKeySize>,
+    current: Option<B::Appender>,
     files: Vec<DataFileBuilder>,
 }
 
-impl<W: FileAppender<Output = DataFileBuilder>, F> RollingFileAppender<W, F> {
-    pub(super) fn new(target_bytes: usize, opener: F) -> Self {
-        Self {
+impl<B, L, N> RollingFileAppender<B, L, N>
+where
+    B: FileAppenderBuilder,
+    L: LocationGenerator,
+    N: FileNameGenerator,
+{
+    /// Rolls a physical appender using a fresh path for every file.
+    ///
+    /// The generators replace the context's output path on the first write to each
+    /// file. A supplied encryption key selects the key size. Each file receives
+    /// a fresh key and AAD prefix.
+    pub fn from_builder(
+        builder: B,
+        mut context: AppenderBuilderContext<B::Schema>,
+        location_generator: L,
+        file_name_generator: N,
+        target_bytes: usize,
+    ) -> Self {
+        let encryption = context
+            .encryption_key
+            .take()
+            .map(|key| key.key_size())
+            .or_else(|| {
+                context
+                    .key_metadata
+                    .as_ref()
+                    .map(|km| km.encryption_key().key_size())
+            });
+        if encryption.is_some() {
+            context.key_metadata = None;
+            context.aad_prefix = None;
+        }
+        Self::new(
+            builder,
+            context,
+            Arc::new(FilePaths::new(location_generator, file_name_generator)),
+            None,
             target_bytes,
-            opener,
+            encryption,
+        )
+    }
+
+    pub(super) fn new(
+        builder: B,
+        context: AppenderBuilderContext<B::Schema>,
+        paths: Arc<FilePaths<L, N>>,
+        partition: Option<PartitionKey>,
+        target_bytes: usize,
+        encryption: Option<AesKeySize>,
+    ) -> Self {
+        Self {
+            builder,
+            context,
+            paths,
+            partition,
+            target_bytes,
+            encryption,
             current: None,
             files: Vec::new(),
         }
     }
 
     async fn close_current(&mut self) -> Result<()> {
-        if let Some(writer) = self.current.take() {
-            self.files.push(writer.close().await?);
+        if let Some(appender) = self.current.take() {
+            self.files.push(appender.close().await?);
         }
         Ok(())
     }
 }
 
-impl<W, F> FileAppender for RollingFileAppender<W, F>
+impl<B, L, N> FileAppender for RollingFileAppender<B, L, N>
 where
-    W: FileAppender<Output = DataFileBuilder>,
-    W::Data: Sync,
-    F: OpenFile<W>,
+    B: FileAppenderBuilder,
+    B::Schema: Clone,
+    B::Data: Sync,
+    L: LocationGenerator,
+    N: FileNameGenerator,
 {
-    type Data = W::Data;
+    type Data = B::Data;
     type Output = Vec<DataFileBuilder>;
 
     async fn write(&mut self, data: &Self::Data) -> Result<()> {
-        let writer = match &mut self.current {
-            Some(writer) => writer,
-            None => self.current.insert(self.opener.open().await?),
+        let appender = match &mut self.current {
+            Some(appender) => appender,
+            None => {
+                let mut context = self.context.clone();
+                context.output_path = self.paths.next(self.partition.as_ref());
+                if let Some(size) = self.encryption {
+                    context.key_metadata = Some(StandardKeyMetadata::generate(size));
+                }
+                self.current.insert(self.builder.build(context).await?)
+            }
         };
-        writer.write(data).await?;
-        if writer.current_written_size() >= self.target_bytes {
+        appender.write(data).await?;
+        if appender.current_written_size() >= self.target_bytes {
             self.close_current().await?;
         }
         Ok(())
@@ -107,27 +175,27 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::FileAppender;
-    use crate::formats::test_utils::{CustomAppender, CustomRow, CustomWriteBuilder};
-    use crate::formats::{FileAppenderBuilder, WriterBuilderContext};
+    use super::*;
+    use crate::formats::dynamic::BoxFileAppender;
+    use crate::formats::test_utils::{CustomAppenderBuilder, CustomRow};
     use crate::io::FileIO;
-    use crate::{Error, ErrorKind, Result};
+    use crate::spec::DataFileFormat;
+    use crate::writer::file_writer::location_generator::{
+        DefaultFileNameGenerator, DefaultLocationGenerator,
+    };
 
     #[tokio::test]
     async fn opens_the_next_file_only_after_reaching_the_target() -> Result<()> {
         let file_io = FileIO::new_with_memory();
-        let path = "memory:///data.orc";
-        let mut output = Some(file_io.new_output(path)?);
-        let mut appender = CustomAppender::rolling(16, || {
-            let output = output.take();
-            async move {
-                let output =
-                    output.ok_or_else(|| Error::new(ErrorKind::Unexpected, "no more paths"))?;
-                CustomWriteBuilder
-                    .build(WriterBuilderContext::new(output))
-                    .await
-            }
-        });
+        let path = "memory:///data-00000.orc";
+        let rolling = RollingFileAppender::from_builder(
+            CustomAppenderBuilder,
+            AppenderBuilderContext::new(file_io.clone(), "memory:///template"),
+            DefaultLocationGenerator::with_data_location("memory://".into()),
+            DefaultFileNameGenerator::new("data".into(), None, DataFileFormat::Orc),
+            16,
+        );
+        let mut appender: BoxFileAppender<CustomRow, Vec<DataFileBuilder>> = Box::new(rolling);
 
         assert_eq!(
             (appender.current_row_num(), appender.current_written_size()),
@@ -145,8 +213,16 @@ mod tests {
             (0, 0)
         );
         assert_eq!(file_io.new_input(path)?.read().await?, "10\n20");
-        let err = appender.write(&CustomRow(30)).await.unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::Unexpected);
+        appender.write(&CustomRow(30)).await?;
+        assert_eq!(appender.close().await?.len(), 2);
+        assert_eq!(
+            file_io
+                .new_input("memory:///data-00001.orc")?
+                .read()
+                .await?,
+            "30"
+        );
+        assert!(!file_io.exists("memory:///template").await?);
         Ok(())
     }
 }

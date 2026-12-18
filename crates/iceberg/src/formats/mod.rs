@@ -17,9 +17,9 @@
 
 //! Pluggable File Format API for reading and writing Iceberg data and delete files.
 //!
-//! Implement [`FormatModel`] with concrete reader and writer builders for an engine's
+//! Implement [`FormatModel`] with concrete reader and appender builders for an engine's
 //! data and schema types. Each build takes a per-file [`ReaderBuilderContext`] or
-//! [`WriterBuilderContext`]. A [`FormatModelRegistry`] exposes the same implementations
+//! [`AppenderBuilderContext`]. A [`FormatModelRegistry`] exposes the same implementations
 //! through the shared, object-safe traits in [`dynamic`].
 
 mod model;
@@ -32,7 +32,7 @@ mod write;
 /// Object-safe adapters for registered format models and their file appenders.
 pub mod dynamic {
     pub use super::model::{DynFormatModel, DynFormatModelRef};
-    pub use super::write::DynFileAppender;
+    pub use super::write::{BoxFileAppender, DynFileAppender};
 }
 
 pub use model::FormatModel;
@@ -41,10 +41,10 @@ pub use read::{
 };
 pub use registry::FormatModelRegistry;
 pub use write::{
-    ClusteredWriter, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DataWriteBuilder,
-    DataWriter, DataWriterBuilder, EqualityDeleteWriteBuilder, EqualityDeleteWriter,
-    EqualityDeleteWriterBuilder, FanoutWriter, FileAppender, FileAppenderBuilder,
-    ModelWriteBuilder, PartitionedWriter, PositionDeleteWriteBuilder, PositionDeleteWriter,
-    PositionDeleteWriterBuilder, RollingFileAppender, WriterBuilderContext, ensure_output_writable,
-    resolve_encryption_key_metadata,
+    AppenderBuilderContext, ClusteredWriter, ContentWriter, ContentWriterBuilder,
+    ContentWriterConfig, DataWriteBuilder, DataWriter, DataWriterBuilder,
+    EqualityDeleteWriteBuilder, EqualityDeleteWriter, EqualityDeleteWriterBuilder, FanoutWriter,
+    FileAppender, FileAppenderBuilder, ModelAppenderBuilder, PartitionedWriter,
+    PositionDeleteWriteBuilder, PositionDeleteWriter, PositionDeleteWriterBuilder,
+    RollingFileAppender, ensure_output_writable, resolve_encryption_key_metadata,
 };

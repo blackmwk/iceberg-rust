@@ -38,7 +38,7 @@ use arrow_schema::SchemaRef as ArrowSchemaRef;
 use iceberg::formats::FormatModel;
 use iceberg::spec::DataFileFormat;
 pub use read::ParquetReadBuilder;
-pub use write::{ParquetFileAppender, ParquetWriteBuilder};
+pub use write::{ParquetAppenderBuilder, ParquetFileAppender};
 
 /// [`FormatModel`] for reading and writing Parquet files as Arrow [`RecordBatch`]es.
 #[derive(Clone, Debug, Default)]
@@ -55,7 +55,7 @@ impl FormatModel for ParquetFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
     type ReaderBuilder = ParquetReadBuilder;
-    type WriterBuilder = ParquetWriteBuilder;
+    type AppenderBuilder = ParquetAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
@@ -65,7 +65,7 @@ impl FormatModel for ParquetFormatModel {
         ParquetReadBuilder
     }
 
-    fn write_builder(&self) -> Self::WriterBuilder {
-        ParquetWriteBuilder
+    fn appender_builder(&self) -> Self::AppenderBuilder {
+        ParquetAppenderBuilder
     }
 }

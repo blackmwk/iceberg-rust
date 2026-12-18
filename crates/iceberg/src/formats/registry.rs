@@ -22,11 +22,11 @@ use std::sync::{Arc, RwLock};
 
 use super::model::{DynFormatModelRef, FormatModel};
 use super::{
-    DataWriteBuilder, EqualityDeleteWriteBuilder, ModelWriteBuilder, PositionDeleteWriteBuilder,
-    ReadBuilder,
+    AppenderBuilderContext, DataWriteBuilder, EqualityDeleteWriteBuilder, ModelAppenderBuilder,
+    PositionDeleteWriteBuilder, ReadBuilder,
 };
 use crate::error::invalid_data;
-use crate::io::{InputFile, OutputFile};
+use crate::io::InputFile;
 use crate::spec::DataFileFormat;
 use crate::{Error, ErrorKind, Result};
 
@@ -179,19 +179,19 @@ impl FormatModelRegistry {
         Ok(ReadBuilder::new(self.model::<D, S>(format)?, input_file))
     }
 
-    /// Creates a physical [`ModelWriteBuilder`] for `format` and `output_file`.
-    pub fn write_builder<D, S>(
+    /// Creates a physical [`ModelAppenderBuilder`] for `format` and the supplied file context.
+    pub fn appender_builder<D, S>(
         &self,
         format: DataFileFormat,
-        output_file: OutputFile,
-    ) -> Result<ModelWriteBuilder<D, S>>
+        context: AppenderBuilderContext<S>,
+    ) -> Result<ModelAppenderBuilder<D, S>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        Ok(ModelWriteBuilder::new(
+        Ok(ModelAppenderBuilder::new(
             self.model::<D, S>(format)?,
-            output_file,
+            context,
         ))
     }
 
@@ -199,14 +199,14 @@ impl FormatModelRegistry {
     pub fn data_write_builder<D, S>(
         &self,
         format: DataFileFormat,
-        output_file: OutputFile,
+        context: AppenderBuilderContext<S>,
     ) -> Result<DataWriteBuilder<D, S>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
         Ok(DataWriteBuilder::new(
-            self.write_builder::<D, S>(format, output_file)?,
+            self.appender_builder::<D, S>(format, context)?,
         ))
     }
 
@@ -214,14 +214,14 @@ impl FormatModelRegistry {
     pub fn equality_delete_write_builder<D, S>(
         &self,
         format: DataFileFormat,
-        output_file: OutputFile,
+        context: AppenderBuilderContext<S>,
     ) -> Result<EqualityDeleteWriteBuilder<D, S>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
         Ok(EqualityDeleteWriteBuilder::new(
-            self.write_builder::<D, S>(format, output_file)?,
+            self.appender_builder::<D, S>(format, context)?,
         ))
     }
 
@@ -229,14 +229,14 @@ impl FormatModelRegistry {
     pub fn position_delete_write_builder<D, S>(
         &self,
         format: DataFileFormat,
-        output_file: OutputFile,
+        context: AppenderBuilderContext<S>,
     ) -> Result<PositionDeleteWriteBuilder<D, S>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
         Ok(PositionDeleteWriteBuilder::new(
-            self.write_builder::<D, S>(format, output_file)?,
+            self.appender_builder::<D, S>(format, context)?,
         ))
     }
 }
@@ -249,11 +249,12 @@ mod tests {
 
     use super::FormatModelRegistry;
     use crate::Catalog;
-    use crate::formats::FileAppender;
+    use crate::formats::AppenderBuilderContext;
+    use crate::formats::dynamic::BoxFileAppender;
     use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
     use crate::io::FileIO;
     use crate::memory::tests::{create_table_with_namespace, new_memory_catalog};
-    use crate::spec::{DataFileFormat, PartitionSpec, Schema};
+    use crate::spec::{DataFile, DataFileFormat, PartitionSpec, Schema};
 
     #[tokio::test]
     async fn catalog_registrations_reach_existing_and_reloaded_tables() -> crate::Result<()> {
@@ -321,18 +322,17 @@ mod tests {
             .with_spec_id(3)
             .build()
             .unwrap();
-        let mut writer = isolated
-            .data_write_builder::<CustomRow, CustomEngineSchema>(
-                DataFileFormat::Orc,
-                file_io.new_output(path).unwrap(),
-            )
+        let mut context = AppenderBuilderContext::new(file_io.clone(), path);
+        context.schema = Some(schema.clone());
+        let appender = isolated
+            .data_write_builder::<CustomRow, CustomEngineSchema>(DataFileFormat::Orc, context)
             .unwrap()
-            .schema(schema.clone())
             .spec(spec)
             .engine_schema(CustomEngineSchema)
             .build()
             .await
             .unwrap();
+        let mut writer: BoxFileAppender<CustomRow, DataFile> = Box::new(appender);
         writer.write(&CustomRow(10)).await.unwrap();
         writer.write(&CustomRow(25)).await.unwrap();
         let df = writer.close().await.unwrap();

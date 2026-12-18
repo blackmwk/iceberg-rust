@@ -41,7 +41,7 @@ pub use rolling::RollingFileAppender;
 use super::model::DynFormatModelRef;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
-use crate::io::OutputFile;
+use crate::io::{FileIO, OutputFile};
 use crate::spec::{
     DEFAULT_PARTITION_SPEC_ID, DataContentType, DataFile, DataFileBuilder, PartitionKey,
     PartitionSpec, SchemaRef, SortOrder, Struct,
@@ -94,20 +94,6 @@ pub trait FileAppender: Send {
     /// Metadata returned by [`close`](Self::close).
     type Output: Send;
 
-    /// Rolls over to a fresh appender after each file reaches the target size.
-    ///
-    /// The factory runs on the first write to each file. A roll never splits a
-    /// record or batch. Closing returns the file builders in creation order.
-    fn rolling<F, Fut>(target_bytes: usize, open: F) -> RollingFileAppender<Self, F>
-    where
-        Self: Sized + FileAppender<Output = DataFileBuilder>,
-        Self::Data: Sync,
-        F: FnMut() -> Fut + Send,
-        Fut: Future<Output = Result<Self>> + Send,
-    {
-        RollingFileAppender::new(target_bytes, open)
-    }
-
     /// Appends a batch or record to the open file.
     fn write<'a>(&'a mut self, data: &'a Self::Data) -> impl Future<Output = Result<()>> + Send;
 
@@ -121,10 +107,13 @@ pub trait FileAppender: Send {
     fn close(self) -> impl Future<Output = Result<Self::Output>> + Send;
 }
 
-/// Object-safe adapter for a physical appender that closes into a [`DataFileBuilder`].
+/// Object-safe adapter for a [`FileAppender`] with a known input and output type.
 pub trait DynFileAppender: Send + 'static {
     /// In-memory record or batch type.
     type Data: Send + 'static;
+
+    /// Metadata returned by [`close`](Self::close).
+    type Output: Send;
 
     /// Appends a record or batch to the open file.
     fn write<'a>(&'a mut self, data: &'a Self::Data) -> BoxFuture<'a, Result<()>>;
@@ -132,12 +121,16 @@ pub trait DynFileAppender: Send + 'static {
     fn current_row_num(&self) -> usize;
     /// Bytes buffered or flushed for the current file, or zero if no file is open.
     fn current_written_size(&self) -> usize;
-    /// Finalizes the file and returns its physical metadata and statistics.
-    fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>>;
+    /// Finishes writing and returns the metadata for the completed file or files.
+    fn close(self: Box<Self>) -> BoxFuture<'static, Result<Self::Output>>;
 }
 
-impl<W: FileAppender<Output = DataFileBuilder> + 'static> DynFileAppender for W {
+/// A type-erased appender that accepts `D` and returns `O` on close.
+pub type BoxFileAppender<D, O> = Box<dyn DynFileAppender<Data = D, Output = O>>;
+
+impl<W: FileAppender + 'static> DynFileAppender for W {
     type Data = W::Data;
+    type Output = W::Output;
 
     fn write<'a>(&'a mut self, data: &'a W::Data) -> BoxFuture<'a, Result<()>> {
         Box::pin(FileAppender::write(self, data))
@@ -151,13 +144,13 @@ impl<W: FileAppender<Output = DataFileBuilder> + 'static> DynFileAppender for W 
         FileAppender::current_written_size(self)
     }
 
-    fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>> {
+    fn close(self: Box<Self>) -> BoxFuture<'static, Result<Self::Output>> {
         Box::pin(FileAppender::close(*self))
     }
 }
 
 /// Appends to one physical file opened through a registered model.
-pub struct ModelAppender<D>(Box<dyn DynFileAppender<Data = D>>);
+pub struct ModelAppender<D>(BoxFileAppender<D, DataFileBuilder>);
 
 impl<D: Send + 'static> FileAppender for ModelAppender<D> {
     type Data = D;
@@ -180,11 +173,14 @@ impl<D: Send + 'static> FileAppender for ModelAppender<D> {
     }
 }
 
-/// Output file and options for one write.
+/// Storage, destination and options for a physical file.
+#[derive(Clone)]
 #[non_exhaustive]
-pub struct WriterBuilderContext<S> {
-    /// File to write.
-    pub output_file: OutputFile,
+pub struct AppenderBuilderContext<S> {
+    /// Storage used to create the output file.
+    pub file_io: FileIO,
+    /// Absolute path of the file to write.
+    pub output_path: String,
     /// Iceberg schema of the file.
     pub schema: Option<SchemaRef>,
     /// Engine schema accepted by the writer.
@@ -205,11 +201,12 @@ pub struct WriterBuilderContext<S> {
     pub aad_prefix: Option<Box<[u8]>>,
 }
 
-impl<S> WriterBuilderContext<S> {
+impl<S> AppenderBuilderContext<S> {
     /// Creates a context for writing a new data file with default options.
-    pub fn new(output_file: OutputFile) -> Self {
+    pub fn new(file_io: FileIO, output_path: impl Into<String>) -> Self {
         Self {
-            output_file,
+            file_io,
+            output_path: output_path.into(),
             schema: None,
             engine_schema: None,
             content: DataContentType::Data,
@@ -230,54 +227,45 @@ pub trait FileAppenderBuilder: Send + Sync + 'static {
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
     /// File appender returned by this builder.
-    type Writer: FileAppender<Data = Self::Data, Output = DataFileBuilder> + 'static;
+    type Appender: FileAppender<Data = Self::Data, Output = DataFileBuilder> + 'static;
 
     /// Opens the output file using the supplied options.
     fn build(
         &self,
-        context: WriterBuilderContext<Self::Schema>,
-    ) -> impl Future<Output = Result<Self::Writer>> + Send;
+        context: AppenderBuilderContext<Self::Schema>,
+    ) -> impl Future<Output = Result<Self::Appender>> + Send;
+}
 
-    /// Creates a [`RollingFileAppender`] that builds each file from a fresh context.
-    fn build_rolling<F, Fut>(
-        &self,
-        target_bytes: usize,
-        mut next_context: F,
-    ) -> impl FileAppender<Data = Self::Data, Output = Vec<DataFileBuilder>>
-    where
-        Self::Data: Sync,
-        F: FnMut() -> Fut + Send,
-        Fut: Future<Output = Result<WriterBuilderContext<Self::Schema>>> + Send,
-    {
-        Self::Writer::rolling(target_bytes, move || {
-            let context = next_context();
-            async move { self.build(context.await?).await }
-        })
+impl<D: Send + 'static, S: Send + Sync + 'static> FileAppenderBuilder for DynFormatModelRef<D, S> {
+    type Data = D;
+    type Schema = S;
+    type Appender = ModelAppender<D>;
+
+    async fn build(&self, context: AppenderBuilderContext<S>) -> Result<Self::Appender> {
+        self.open_writer(context).await.map(ModelAppender)
     }
 }
 
 /// Fluent builder for creating a format-specific [`FileAppender`].
-pub struct ModelWriteBuilder<D, S = ()> {
+pub struct ModelAppenderBuilder<D, S = ()> {
     model: DynFormatModelRef<D, S>,
-    context: WriterBuilderContext<S>,
+    context: AppenderBuilderContext<S>,
 }
 
-impl<D, S> fmt::Debug for ModelWriteBuilder<D, S> {
+impl<D, S> fmt::Debug for ModelAppenderBuilder<D, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ModelWriteBuilder").finish_non_exhaustive()
+        f.debug_struct("ModelAppenderBuilder")
+            .finish_non_exhaustive()
     }
 }
 
-impl<D, S> ModelWriteBuilder<D, S>
+impl<D, S> ModelAppenderBuilder<D, S>
 where
     D: Send + 'static,
     S: Send + Sync + 'static,
 {
-    pub(crate) fn new(model: DynFormatModelRef<D, S>, output_file: OutputFile) -> Self {
-        Self {
-            model,
-            context: WriterBuilderContext::new(output_file),
-        }
+    pub(crate) fn new(model: DynFormatModelRef<D, S>, context: AppenderBuilderContext<S>) -> Self {
+        Self { model, context }
     }
 
     /// Sets the Iceberg schema of the file to write.
@@ -361,7 +349,7 @@ where
     }
 
     /// Validates configuration and opens a [`FileAppender`].
-    pub async fn build(self) -> Result<Box<dyn DynFileAppender<Data = D>>> {
+    pub async fn build(self) -> Result<BoxFileAppender<D, DataFileBuilder>> {
         self.model.open_writer(self.context).await
     }
 
@@ -377,7 +365,7 @@ where
 }
 
 struct SingleFileAppender<D, F> {
-    appender: Box<dyn DynFileAppender<Data = D>>,
+    appender: BoxFileAppender<D, DataFileBuilder>,
     finish: F,
 }
 

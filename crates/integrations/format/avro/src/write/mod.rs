@@ -31,7 +31,7 @@ use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::avro::schema_to_avro_schema;
 use iceberg::encryption::{EncryptedOutputFile, StandardKeyMetadata};
 use iceberg::formats::{
-    FileAppender, FileAppenderBuilder, WriterBuilderContext, ensure_output_writable,
+    AppenderBuilderContext, FileAppender, FileAppenderBuilder, ensure_output_writable,
     resolve_encryption_key_metadata,
 };
 use iceberg::io::OutputFile;
@@ -51,7 +51,7 @@ const PROPERTY_AVRO_COMPRESSION: &str = "write.avro.compression-codec";
 const PROPERTY_DELETE_AVRO_COMPRESSION: &str = "write.delete.avro.compression-codec";
 
 /// Opens single-file Avro writers for Arrow record batches.
-pub struct AvroWriteBuilder;
+pub struct AvroAppenderBuilder;
 
 fn parse_avro_compression(
     properties: &HashMap<String, String>,
@@ -81,14 +81,36 @@ fn parse_avro_compression(
     }
 }
 
-impl FileAppenderBuilder for AvroWriteBuilder {
+impl FileAppenderBuilder for AvroAppenderBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type Writer = AvroFileAppender;
+    type Appender = AvroFileAppender;
 
-    async fn build(&self, context: WriterBuilderContext<Self::Schema>) -> Result<Self::Writer> {
-        let WriterBuilderContext {
-            output_file,
+    async fn build(&self, context: AppenderBuilderContext<Self::Schema>) -> Result<Self::Appender> {
+        AvroFileAppender::new(context).await
+    }
+}
+
+/// Appends Arrow record batches to one Avro file.
+pub struct AvroFileAppender {
+    output_file: OutputFile,
+    target_arrow_schema: ArrowSchemaRef,
+    writer_arrow_schema: ArrowSchemaRef,
+    engine_schema: Option<ArrowSchemaRef>,
+    content: DataContentType,
+    writer: ArrowAvroWriter<Vec<u8>, IcebergAvroOcfFormat>,
+    current_row_num: usize,
+    approx_payload_bytes: usize,
+    key_metadata: Option<StandardKeyMetadata>,
+    min_delete_path: Option<String>,
+    max_delete_path: Option<String>,
+}
+
+impl AvroFileAppender {
+    async fn new(context: AppenderBuilderContext<ArrowSchemaRef>) -> Result<Self> {
+        let AppenderBuilderContext {
+            file_io,
+            output_path,
             schema,
             engine_schema,
             content,
@@ -120,6 +142,7 @@ impl FileAppenderBuilder for AvroWriteBuilder {
             }
         };
 
+        let output_file = file_io.new_output(output_path)?;
         ensure_output_writable(&output_file, overwrite).await?;
         let codec = parse_avro_compression(&properties, content)?;
 
@@ -161,7 +184,7 @@ impl FileAppenderBuilder for AvroWriteBuilder {
                 .with_source(e)
             })?;
 
-        Ok(AvroFileAppender {
+        Ok(Self {
             output_file,
             target_arrow_schema,
             writer_arrow_schema,
@@ -175,24 +198,7 @@ impl FileAppenderBuilder for AvroWriteBuilder {
             max_delete_path: None,
         })
     }
-}
 
-/// Appends Arrow record batches to one Avro file.
-pub struct AvroFileAppender {
-    output_file: OutputFile,
-    target_arrow_schema: ArrowSchemaRef,
-    writer_arrow_schema: ArrowSchemaRef,
-    engine_schema: Option<ArrowSchemaRef>,
-    content: DataContentType,
-    writer: ArrowAvroWriter<Vec<u8>, IcebergAvroOcfFormat>,
-    current_row_num: usize,
-    approx_payload_bytes: usize,
-    key_metadata: Option<StandardKeyMetadata>,
-    min_delete_path: Option<String>,
-    max_delete_path: Option<String>,
-}
-
-impl AvroFileAppender {
     fn update_position_delete_bounds(&mut self, batch: &RecordBatch) {
         if let Some(paths) = batch.column(0).as_string_opt::<i32>() {
             for val in paths.iter().flatten() {
