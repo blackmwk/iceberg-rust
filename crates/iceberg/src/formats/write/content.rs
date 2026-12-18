@@ -24,7 +24,9 @@ use crate::Result;
 use crate::encryption::{AesKeySize, StandardKeyMetadata};
 use crate::io::FileIO;
 use crate::spec::{DataContentType, DataFile, PartitionKey, SchemaRef, TableProperties};
-use crate::writer::file_writer::location_generator::{FileNameGenerator, LocationGenerator};
+use crate::writer::file_writer::location_generator::{
+    DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
+};
 
 /// Writes the data or deletes for a single partition.
 pub trait ContentWriter: Send {
@@ -50,39 +52,55 @@ pub trait ContentWriterBuilder: Send + Sync {
     ) -> impl Future<Output = Result<Self::Writer>> + Send;
 }
 
-trait FilePaths: Send + Sync {
-    fn next(&self, key: Option<&PartitionKey>) -> String;
+struct FilePaths<L, N> {
+    location_generator: L,
+    file_name_generator: N,
 }
 
-impl<L: LocationGenerator, N: FileNameGenerator> FilePaths for (L, N) {
+impl<L: LocationGenerator, N: FileNameGenerator> FilePaths<L, N> {
     fn next(&self, key: Option<&PartitionKey>) -> String {
-        self.0.generate_location(key, &self.1.generate_file_name())
+        let name = self.file_name_generator.generate_file_name();
+        self.location_generator.generate_location(key, &name)
     }
 }
 
 /// Settings shared by all partitions and files of one write.
-pub struct ContentWriterConfig<D, S = ()> {
+pub struct ContentWriterConfig<
+    D,
+    S = (),
+    L = DefaultLocationGenerator,
+    N = DefaultFileNameGenerator,
+> {
     model: DynFormatModelRef<D, S>,
     io: FileIO,
-    paths: Box<dyn FilePaths>,
+    paths: FilePaths<L, N>,
     target_bytes: usize,
     properties: HashMap<String, String>,
     pub(super) metadata: HashMap<String, String>,
     encryption: Option<AesKeySize>,
 }
 
-impl<D: Send + 'static, S: Send + Sync + 'static> ContentWriterConfig<D, S> {
+impl<D, S, L, N> ContentWriterConfig<D, S, L, N>
+where
+    D: Send + 'static,
+    S: Send + Sync + 'static,
+    L: LocationGenerator,
+    N: FileNameGenerator,
+{
     /// Configures file generation for a registered model with one name sequence across partitions.
     pub fn new(
         model: DynFormatModelRef<D, S>,
         io: FileIO,
-        locations: impl LocationGenerator,
-        names: impl FileNameGenerator,
+        location_generator: L,
+        file_name_generator: N,
     ) -> Self {
         Self {
             model,
             io,
-            paths: Box::new((locations, names)),
+            paths: FilePaths {
+                location_generator,
+                file_name_generator,
+            },
             target_bytes: TableProperties::PROPERTY_WRITE_TARGET_FILE_SIZE_BYTES_DEFAULT,
             properties: HashMap::new(),
             metadata: HashMap::new(),
@@ -119,7 +137,7 @@ impl<D: Send + 'static, S: Send + Sync + 'static> ContentWriterConfig<D, S> {
         partition: Option<PartitionKey>,
         schema: SchemaRef,
         content: DataContentType,
-    ) -> RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S>> {
+    ) -> RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S, L, N>> {
         RollingFileAppender::new(self.target_bytes, ModelFileOpener {
             config: self.clone(),
             partition,
@@ -130,15 +148,19 @@ impl<D: Send + 'static, S: Send + Sync + 'static> ContentWriterConfig<D, S> {
 }
 
 /// Opens a fresh physical file with the partition's schema and content settings.
-pub struct ModelFileOpener<D, S> {
-    config: Arc<ContentWriterConfig<D, S>>,
+pub struct ModelFileOpener<D, S, L, N> {
+    config: Arc<ContentWriterConfig<D, S, L, N>>,
     partition: Option<PartitionKey>,
     schema: SchemaRef,
     content: DataContentType,
 }
 
-impl<D: Send + 'static, S: Send + Sync + 'static> OpenFile<ModelAppender<D>>
-    for ModelFileOpener<D, S>
+impl<D, S, L, N> OpenFile<ModelAppender<D>> for ModelFileOpener<D, S, L, N>
+where
+    D: Send + 'static,
+    S: Send + Sync + 'static,
+    L: LocationGenerator,
+    N: FileNameGenerator,
 {
     async fn open(&mut self) -> Result<ModelAppender<D>> {
         let config = &self.config;
@@ -167,9 +189,6 @@ mod tests {
         DataWriterBuilder, EqualityDeleteWriterBuilder, FileAppender, FormatModelRegistry,
     };
     use crate::spec::{DataFileBuilder, DataFileFormat, Literal, PartitionSpec, Schema, Struct};
-    use crate::writer::file_writer::location_generator::{
-        DefaultFileNameGenerator, DefaultLocationGenerator,
-    };
 
     fn config(io: &FileIO) -> Result<ContentWriterConfig<CustomRow, CustomEngineSchema>> {
         let registry = FormatModelRegistry::new();

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use super::read::{BoxFileReader, FileReaderBuilder, ReaderBuilderContext};
-use super::write::{DynFileAppender, FormatWriteBuilder, WriterBuilderContext};
+use super::write::{DynFileAppender, FileAppenderBuilder, WriterBuilderContext};
 use crate::Result;
 use crate::spec::DataFileFormat;
 
@@ -34,7 +34,7 @@ pub trait FormatModel: Debug + Send + Sync + 'static {
     /// Builder for reading this model's data.
     type ReaderBuilder: FileReaderBuilder<Data = Self::Data, Schema = Self::Schema>;
     /// Builder for writing this model's data.
-    type WriterBuilder: FormatWriteBuilder<Data = Self::Data, Schema = Self::Schema>;
+    type WriterBuilder: FileAppenderBuilder<Data = Self::Data, Schema = Self::Schema>;
 
     /// Physical file format read and written by this model.
     fn format(&self) -> DataFileFormat;
@@ -109,7 +109,7 @@ mod tests {
         CustomAppender, CustomEngineSchema, CustomFormatModel, CustomReadBuilder, CustomRow,
     };
     use crate::formats::{
-        FileAppender, FileReader, FileReaderBuilder, FormatModelRegistry, FormatWriteBuilder,
+        FileAppender, FileAppenderBuilder, FileReader, FileReaderBuilder, FormatModelRegistry,
         ReaderBuilderContext, WriterBuilderContext,
     };
     use crate::io::FileIO;

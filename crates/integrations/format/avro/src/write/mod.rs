@@ -31,7 +31,7 @@ use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::avro::schema_to_avro_schema;
 use iceberg::encryption::{EncryptedOutputFile, StandardKeyMetadata};
 use iceberg::formats::{
-    FileAppender, FormatWriteBuilder, WriterBuilderContext, ensure_output_writable,
+    FileAppender, FileAppenderBuilder, WriterBuilderContext, ensure_output_writable,
     resolve_encryption_key_metadata,
 };
 use iceberg::io::OutputFile;
@@ -81,7 +81,7 @@ fn parse_avro_compression(
     }
 }
 
-impl FormatWriteBuilder for AvroWriteBuilder {
+impl FileAppenderBuilder for AvroWriteBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
     type Writer = AvroFileAppender;

@@ -31,6 +31,9 @@ use crate::spec::{
     SchemaRef, SortOrder, Struct, Type,
 };
 use crate::writer::base_writer::equality_delete_writer::validate_equality_ids;
+use crate::writer::file_writer::location_generator::{
+    DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
+};
 
 /// Configures a single equality delete file.
 pub struct EqualityDeleteWriteBuilder<D, S = ()> {
@@ -272,17 +275,22 @@ fn collect_all_field_ids(field: &crate::spec::NestedFieldRef, ids: &mut Vec<i32>
 }
 
 /// Builds an equality delete writer for each requested partition.
-pub struct EqualityDeleteWriterBuilder<D, S = ()> {
-    config: Arc<ContentWriterConfig<D, S>>,
+pub struct EqualityDeleteWriterBuilder<
+    D,
+    S = (),
+    L = DefaultLocationGenerator,
+    N = DefaultFileNameGenerator,
+> {
+    config: Arc<ContentWriterConfig<D, S, L, N>>,
     schema: SchemaRef,
     sort_order: Option<SortOrder>,
     equality_ids: Vec<i32>,
 }
 
-impl<D, S> EqualityDeleteWriterBuilder<D, S> {
+impl<D, S, L, N> EqualityDeleteWriterBuilder<D, S, L, N> {
     /// Configures equality delete files for this write.
     pub fn new(
-        mut config: ContentWriterConfig<D, S>,
+        mut config: ContentWriterConfig<D, S, L, N>,
         schema: SchemaRef,
         equality_ids: impl IntoIterator<Item = i32>,
     ) -> Self {
@@ -303,11 +311,15 @@ impl<D, S> EqualityDeleteWriterBuilder<D, S> {
     }
 }
 
-impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
-    for EqualityDeleteWriterBuilder<D, S>
+impl<D, S, L, N> ContentWriterBuilder for EqualityDeleteWriterBuilder<D, S, L, N>
+where
+    D: Send + Sync + 'static,
+    S: Send + Sync + 'static,
+    L: LocationGenerator,
+    N: FileNameGenerator,
 {
     type Writer =
-        EqualityDeleteWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S>>>;
+        EqualityDeleteWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S, L, N>>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
         let metadata =

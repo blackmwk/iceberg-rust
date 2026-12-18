@@ -31,6 +31,9 @@ use crate::spec::{
     Struct,
 };
 use crate::writer::base_writer::position_delete_writer::position_delete_schema;
+use crate::writer::file_writer::location_generator::{
+    DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
+};
 
 /// Configures a single position delete file.
 pub struct PositionDeleteWriteBuilder<D, S = ()> {
@@ -164,13 +167,18 @@ fn build_delete_file(metadata: &ContentMetadata, builder: DataFileBuilder) -> Re
 }
 
 /// Builds a position delete writer for each requested partition.
-pub struct PositionDeleteWriterBuilder<D, S = ()> {
-    config: Arc<ContentWriterConfig<D, S>>,
+pub struct PositionDeleteWriterBuilder<
+    D,
+    S = (),
+    L = DefaultLocationGenerator,
+    N = DefaultFileNameGenerator,
+> {
+    config: Arc<ContentWriterConfig<D, S, L, N>>,
 }
 
-impl<D, S> PositionDeleteWriterBuilder<D, S> {
+impl<D, S, L, N> PositionDeleteWriterBuilder<D, S, L, N> {
     /// Configures position delete files for this write.
-    pub fn new(mut config: ContentWriterConfig<D, S>) -> Self {
+    pub fn new(mut config: ContentWriterConfig<D, S, L, N>) -> Self {
         config
             .metadata
             .insert("delete-type".into(), "position".into());
@@ -180,11 +188,15 @@ impl<D, S> PositionDeleteWriterBuilder<D, S> {
     }
 }
 
-impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
-    for PositionDeleteWriterBuilder<D, S>
+impl<D, S, L, N> ContentWriterBuilder for PositionDeleteWriterBuilder<D, S, L, N>
+where
+    D: Send + Sync + 'static,
+    S: Send + Sync + 'static,
+    L: LocationGenerator,
+    N: FileNameGenerator,
 {
     type Writer =
-        PositionDeleteWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S>>>;
+        PositionDeleteWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S, L, N>>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
         let metadata = ContentMetadata::for_partition(partition.as_ref(), None)?;

@@ -31,7 +31,7 @@ pub type iceberg_format_parquet::ParquetReadBuilder::Reader = iceberg::arrow::fo
 pub type iceberg_format_parquet::ParquetReadBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
 pub async fn iceberg_format_parquet::ParquetReadBuilder::build(&self, context: iceberg::formats::read::ReaderBuilderContext<Self::Schema>) -> iceberg::error::Result<Self::Reader>
 pub struct iceberg_format_parquet::ParquetWriteBuilder
-impl iceberg::formats::write::FormatWriteBuilder for iceberg_format_parquet::ParquetWriteBuilder
+impl iceberg::formats::write::FileAppenderBuilder for iceberg_format_parquet::ParquetWriteBuilder
 pub type iceberg_format_parquet::ParquetWriteBuilder::Data = arrow_array::record_batch::RecordBatch
 pub type iceberg_format_parquet::ParquetWriteBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
 pub type iceberg_format_parquet::ParquetWriteBuilder::Writer = iceberg_format_parquet::ParquetFileAppender

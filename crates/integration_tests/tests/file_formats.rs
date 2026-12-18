@@ -34,9 +34,9 @@ use iceberg::encryption::{AesKeySize, SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
 use iceberg::formats::{
     ClusteredWriter, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DataWriterBuilder,
-    EqualityDeleteWriterBuilder, FanoutWriter, FileAppender, FileReaderBuilder, FormatModel,
-    FormatModelRegistry, FormatWriteBuilder, PartitionedWriter, PositionDeleteWriterBuilder,
-    ReaderBuilderContext, WriterBuilderContext,
+    EqualityDeleteWriterBuilder, FanoutWriter, FileAppender, FileAppenderBuilder,
+    FileReaderBuilder, FormatModel, FormatModelRegistry, PartitionedWriter,
+    PositionDeleteWriterBuilder, ReaderBuilderContext, WriterBuilderContext,
 };
 use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
@@ -50,7 +50,7 @@ use iceberg::spec::{
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 use iceberg::writer::base_writer::position_delete_writer::position_delete_schema;
 use iceberg::writer::file_writer::location_generator::{
-    DefaultFileNameGenerator, DefaultLocationGenerator,
+    DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
 };
 use iceberg::{Catalog, CatalogBuilder, ErrorKind, NamespaceIdent, TableCreation};
 use iceberg_format_avro::{AvroFormatModel, AvroWriteBuilder};
@@ -1243,7 +1243,7 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
 #[case::avro(AvroWriteBuilder, DataFileFormat::Avro)]
 #[tokio::test]
 async fn typed_builders_roll_physical_appenders_without_a_registry(
-    #[case] builder: impl FormatWriteBuilder<Data = RecordBatch, Schema = ArrowSchemaRef>,
+    #[case] builder: impl FileAppenderBuilder<Data = RecordBatch, Schema = ArrowSchemaRef>,
     #[case] format: DataFileFormat,
 ) -> iceberg::Result<()> {
     let io = FileIO::new_with_memory();
@@ -1368,6 +1368,67 @@ async fn fanout_routes_interleaved_batches_to_partition_files(
         Some("b"),
     ]);
     assert_eq!(concat_batches(&expected.schema(), &rows)?, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fanout_equality_deletes_use_custom_path_generators() -> iceberg::Result<()> {
+    #[derive(Clone)]
+    struct SpecLocation;
+
+    impl LocationGenerator for SpecLocation {
+        fn generate_location(&self, key: Option<&PartitionKey>, name: &str) -> String {
+            let key = key.unwrap();
+            format!(
+                "memory:///spec-{}/{}/{name}",
+                key.spec().spec_id(),
+                key.to_path()
+            )
+        }
+    }
+
+    #[derive(Clone)]
+    struct DeleteName;
+
+    impl FileNameGenerator for DeleteName {
+        fn generate_file_name(&self) -> String {
+            "deletes.parquet".into()
+        }
+    }
+
+    let schema = simple_schema();
+    let config = ContentWriterConfig::new(
+        format_registry().model::<RecordBatch, ArrowSchemaRef>(DataFileFormat::Parquet)?,
+        FileIO::new_with_memory(),
+        SpecLocation,
+        DeleteName,
+    );
+    let builder = EqualityDeleteWriterBuilder::new(config, schema.clone(), [1]);
+    let mut writer = FanoutWriter::new(builder);
+    for id in [1, 2, 1] {
+        let key = partition_key(&schema, id)?;
+        writer
+            .write(&key, &simple_batch(&schema, vec![id], vec![None]))
+            .await?;
+    }
+    let files = writer.close().await?;
+    let mut actual: Vec<_> = files
+        .iter()
+        .map(|file| (file.file_path(), file.record_count(), file.equality_ids()))
+        .collect();
+    actual.sort_unstable();
+    assert_eq!(actual, [
+        (
+            "memory:///spec-3/id_part=1/deletes.parquet",
+            2,
+            Some(vec![1])
+        ),
+        (
+            "memory:///spec-3/id_part=2/deletes.parquet",
+            1,
+            Some(vec![1])
+        ),
+    ]);
     Ok(())
 }
 

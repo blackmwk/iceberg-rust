@@ -22,7 +22,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef as ArrowSchemaRef;
 use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::formats::{
-    FileAppender, FormatWriteBuilder, WriterBuilderContext, ensure_output_writable,
+    FileAppender, FileAppenderBuilder, WriterBuilderContext, ensure_output_writable,
     resolve_encryption_key_metadata,
 };
 use iceberg::spec::{DataContentType, DataFileBuilder, SchemaRef, TableProperties};
@@ -92,7 +92,7 @@ fn parquet_writer_builder(
     Ok(builder)
 }
 
-impl FormatWriteBuilder for ParquetWriteBuilder {
+impl FileAppenderBuilder for ParquetWriteBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
     type Writer = ParquetFileAppender;

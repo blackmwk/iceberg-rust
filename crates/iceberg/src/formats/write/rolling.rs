@@ -109,7 +109,7 @@ where
 mod tests {
     use super::FileAppender;
     use crate::formats::test_utils::{CustomAppender, CustomRow, CustomWriteBuilder};
-    use crate::formats::{FormatWriteBuilder, WriterBuilderContext};
+    use crate::formats::{FileAppenderBuilder, WriterBuilderContext};
     use crate::io::FileIO;
     use crate::{Error, ErrorKind, Result};
 

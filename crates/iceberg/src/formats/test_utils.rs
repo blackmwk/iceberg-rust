@@ -21,7 +21,7 @@ use std::task::{Context, Poll};
 use futures::Stream;
 
 use super::{
-    FileAppender, FileReader, FileReaderBuilder, FormatModel, FormatWriteBuilder,
+    FileAppender, FileAppenderBuilder, FileReader, FileReaderBuilder, FormatModel,
     ReaderBuilderContext, WriterBuilderContext,
 };
 use crate::io::OutputFile;
@@ -128,7 +128,7 @@ impl FileAppender for CustomAppender {
     }
 }
 
-impl FormatWriteBuilder for CustomWriteBuilder {
+impl FileAppenderBuilder for CustomWriteBuilder {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
     type Writer = CustomAppender;

@@ -31,7 +31,7 @@ pub type iceberg_format_avro::AvroReadBuilder::Reader = iceberg::arrow::format::
 pub type iceberg_format_avro::AvroReadBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
 pub async fn iceberg_format_avro::AvroReadBuilder::build(&self, context: iceberg::formats::read::ReaderBuilderContext<Self::Schema>) -> iceberg::error::Result<Self::Reader>
 pub struct iceberg_format_avro::AvroWriteBuilder
-impl iceberg::formats::write::FormatWriteBuilder for iceberg_format_avro::AvroWriteBuilder
+impl iceberg::formats::write::FileAppenderBuilder for iceberg_format_avro::AvroWriteBuilder
 pub type iceberg_format_avro::AvroWriteBuilder::Data = arrow_array::record_batch::RecordBatch
 pub type iceberg_format_avro::AvroWriteBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
 pub type iceberg_format_avro::AvroWriteBuilder::Writer = iceberg_format_avro::AvroFileAppender

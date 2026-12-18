@@ -224,7 +224,7 @@ impl<S> WriterBuilderContext<S> {
 }
 
 /// Opens typed file appenders for a format.
-pub trait FormatWriteBuilder: Send + Sync + 'static {
+pub trait FileAppenderBuilder: Send + Sync + 'static {
     /// In-memory record or batch type.
     type Data: Send + 'static;
     /// Engine schema for the in-memory data.

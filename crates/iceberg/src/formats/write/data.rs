@@ -30,6 +30,9 @@ use crate::spec::{
     DataContentType, DataFile, DataFileBuilder, PartitionKey, PartitionSpec, SchemaRef, SortOrder,
     Struct,
 };
+use crate::writer::file_writer::location_generator::{
+    DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
+};
 
 /// Configures a single data file.
 pub struct DataWriteBuilder<D, S = ()> {
@@ -169,15 +172,16 @@ where
 }
 
 /// Builds a data writer for each requested partition.
-pub struct DataWriterBuilder<D, S = ()> {
-    config: Arc<ContentWriterConfig<D, S>>,
+pub struct DataWriterBuilder<D, S = (), L = DefaultLocationGenerator, N = DefaultFileNameGenerator>
+{
+    config: Arc<ContentWriterConfig<D, S, L, N>>,
     schema: SchemaRef,
     sort_order: Option<SortOrder>,
 }
 
-impl<D, S> DataWriterBuilder<D, S> {
+impl<D, S, L, N> DataWriterBuilder<D, S, L, N> {
     /// Configures data files for this write.
-    pub fn new(config: ContentWriterConfig<D, S>, schema: SchemaRef) -> Self {
+    pub fn new(config: ContentWriterConfig<D, S, L, N>, schema: SchemaRef) -> Self {
         Self {
             config: Arc::new(config),
             schema,
@@ -192,10 +196,14 @@ impl<D, S> DataWriterBuilder<D, S> {
     }
 }
 
-impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
-    for DataWriterBuilder<D, S>
+impl<D, S, L, N> ContentWriterBuilder for DataWriterBuilder<D, S, L, N>
+where
+    D: Send + Sync + 'static,
+    S: Send + Sync + 'static,
+    L: LocationGenerator,
+    N: FileNameGenerator,
 {
-    type Writer = DataWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S>>>;
+    type Writer = DataWriter<RollingFileAppender<ModelAppender<D>, ModelFileOpener<D, S, L, N>>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
         let metadata =
