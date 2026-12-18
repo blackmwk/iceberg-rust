@@ -18,20 +18,20 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::content::validate_key;
-use super::rolling::RollingFiles;
+use super::content::PartitionAppender;
 use super::{
-    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DynFileAppender,
-    FileAppender, ModelWriteBuilder, resolve_partition_metadata,
+    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, FileAppender,
+    ModelWriteBuilder, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::spec::{
-    DataContentType, DataFile, PartitionKey, PartitionSpec, SchemaRef, SortOrder, Struct,
+    DataContentType, DataFile, DataFileBuilder, PartitionKey, PartitionSpec, SchemaRef, SortOrder,
+    Struct,
 };
 
-/// Builder for creating a single-file [`DataFileAppender`].
+/// Configures a single data file.
 pub struct DataWriteBuilder<D, S = ()> {
     model_builder: ModelWriteBuilder<D, S>,
     schema: Option<SchemaRef>,
@@ -150,61 +150,21 @@ where
         self
     }
 
-    /// Validates configuration and builds the [`DataFileAppender`].
-    pub async fn build(self) -> Result<DataFileAppender<D>> {
+    /// Opens a single data file and returns its [`DataFile`] on close.
+    pub async fn build(
+        self,
+    ) -> Result<impl FileAppender<Data = D, Output = DataFile> + fmt::Debug> {
         if self.schema.is_none() {
             return Err(invalid_data!("Schema must be set for DataWriteBuilder"));
         }
-        let metadata = resolve_partition_metadata(self.spec, self.partition, self.sort_order)?;
-        let appender = self.model_builder.build().await?;
-        Ok(DataFileAppender { appender, metadata })
-    }
-}
-
-/// Single-file writer producing an Iceberg [`DataFile`] with [`DataContentType::Data`].
-pub struct DataFileAppender<D: Send + 'static> {
-    appender: Box<dyn DynFileAppender<Data = D>>,
-    metadata: ContentMetadata,
-}
-
-impl<D: Send + 'static> fmt::Debug for DataFileAppender<D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DataFileAppender").finish_non_exhaustive()
-    }
-}
-
-impl<D: Send + 'static> FileAppender for DataFileAppender<D> {
-    type Data = D;
-    type Output = DataFile;
-
-    /// Appends a batch or record to the data file.
-    fn write<'a>(&'a mut self, data: &'a D) -> impl Future<Output = Result<()>> + Send {
-        self.appender.write(data)
-    }
-
-    /// Number of rows written so far.
-    fn current_row_num(&self) -> usize {
-        self.appender.current_row_num()
-    }
-
-    /// Bytes buffered or flushed so far.
-    fn current_written_size(&self) -> usize {
-        self.appender.current_written_size()
-    }
-
-    /// Closes the file and returns the finalized [`DataFile`].
-    async fn close(self) -> Result<DataFile> {
-        let mut builder = self.appender.close().await?;
-        builder
-            .content(DataContentType::Data)
-            .partition(self.metadata.partition)
-            .partition_spec_id(self.metadata.spec_id);
-        if let Some(sort_order_id) = self.metadata.sort_order_id {
-            builder.sort_order_id(sort_order_id);
-        }
-        builder
-            .build()
-            .map_err(|e| invalid_data!("Failed to build data file: {e}"))
+        let metadata = resolve_partition_metadata(
+            self.spec.as_ref(),
+            self.partition,
+            self.sort_order.as_ref(),
+        )?;
+        self.model_builder
+            .build_file(move |builder| metadata.build(builder, DataContentType::Data))
+            .await
     }
 }
 
@@ -235,51 +195,39 @@ impl<D, S> DataWriterBuilder<D, S> {
 impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
     for DataWriterBuilder<D, S>
 {
-    type Writer = DataWriter<D, S>;
+    type Writer = DataWriter<PartitionAppender<D, S>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
-        validate_key(partition.as_ref())?;
+        let metadata =
+            ContentMetadata::for_partition(partition.as_ref(), self.sort_order.as_ref())?;
         Ok(DataWriter {
-            config: self.config.clone(),
-            schema: self.schema.clone(),
-            sort_order: self.sort_order.clone(),
-            partition,
-            files: RollingFiles::new(self.config.target_bytes),
+            appender: self
+                .config
+                .rolling(partition, self.schema.clone(), DataContentType::Data),
+            metadata,
         })
     }
 }
 
 /// Writes data files for one partition.
-pub struct DataWriter<D: Send + 'static, S = ()> {
-    config: Arc<ContentWriterConfig<D, S>>,
-    schema: SchemaRef,
-    sort_order: Option<SortOrder>,
-    partition: Option<PartitionKey>,
-    files: RollingFiles<DataFileAppender<D>>,
+pub struct DataWriter<A: FileAppender<Output = Vec<DataFileBuilder>>> {
+    appender: A,
+    metadata: ContentMetadata,
 }
 
-impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriter for DataWriter<D, S> {
-    type Data = D;
+impl<A: FileAppender<Output = Vec<DataFileBuilder>>> ContentWriter for DataWriter<A> {
+    type Data = A::Data;
 
-    async fn write(&mut self, data: &D) -> Result<()> {
-        self.files
-            .write(data, || async {
-                let model = self.config.next_file(self.partition.as_ref())?;
-                let mut builder = DataWriteBuilder::new(model).schema(self.schema.clone());
-                if let Some(key) = &self.partition {
-                    builder = builder
-                        .spec(key.spec().clone())
-                        .partition(key.data().clone());
-                }
-                if let Some(order) = &self.sort_order {
-                    builder = builder.sort_order(order.clone());
-                }
-                builder.build().await
-            })
-            .await
+    fn write<'a>(&'a mut self, data: &'a A::Data) -> impl Future<Output = Result<()>> + Send {
+        self.appender.write(data)
     }
 
     async fn close(self) -> Result<Vec<DataFile>> {
-        self.files.close().await
+        self.appender
+            .close()
+            .await?
+            .into_iter()
+            .map(|builder| self.metadata.build(builder, DataContentType::Data))
+            .collect()
     }
 }

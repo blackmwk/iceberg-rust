@@ -16,12 +16,16 @@
 // under the License.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use super::{DynFormatModelRef, ModelWriteBuilder, validate_partition_tuple};
+use super::rolling::RollingFiles;
+use super::{DynFormatModelRef, FileAppender, ModelAppender, ModelWriteBuilder};
 use crate::Result;
 use crate::encryption::{AesKeySize, StandardKeyMetadata};
 use crate::io::FileIO;
-use crate::spec::{DataFile, PartitionKey, TableProperties};
+use crate::spec::{
+    DataContentType, DataFile, DataFileBuilder, PartitionKey, SchemaRef, TableProperties,
+};
 use crate::writer::file_writer::location_generator::{FileNameGenerator, LocationGenerator};
 
 /// Writes the data or deletes for a single partition.
@@ -63,9 +67,9 @@ pub struct ContentWriterConfig<D, S = ()> {
     model: DynFormatModelRef<D, S>,
     io: FileIO,
     paths: Box<dyn FilePaths>,
-    pub(super) target_bytes: usize,
+    target_bytes: usize,
     properties: HashMap<String, String>,
-    metadata: HashMap<String, String>,
+    pub(super) metadata: HashMap<String, String>,
     encryption: Option<AesKeySize>,
 }
 
@@ -112,7 +116,22 @@ impl<D: Send + 'static, S: Send + Sync + 'static> ContentWriterConfig<D, S> {
         self
     }
 
-    pub(super) fn next_file(&self, key: Option<&PartitionKey>) -> Result<ModelWriteBuilder<D, S>> {
+    pub(super) fn rolling(
+        self: &Arc<Self>,
+        partition: Option<PartitionKey>,
+        schema: SchemaRef,
+        content: DataContentType,
+    ) -> PartitionAppender<D, S> {
+        PartitionAppender {
+            config: self.clone(),
+            partition,
+            schema,
+            content,
+            files: RollingFiles::new(self.target_bytes),
+        }
+    }
+
+    fn next_file(&self, key: Option<&PartitionKey>) -> Result<ModelWriteBuilder<D, S>> {
         let output = self.io.new_output(self.paths.next(key))?;
         let mut builder = ModelWriteBuilder::new(self.model.clone(), output)
             .set_all(&self.properties)
@@ -124,11 +143,45 @@ impl<D: Send + 'static, S: Send + Sync + 'static> ContentWriterConfig<D, S> {
     }
 }
 
-pub(super) fn validate_key(key: Option<&PartitionKey>) -> Result<()> {
-    if let Some(key) = key {
-        validate_partition_tuple(key.spec(), key.data())?;
+/// Rolls physical files for a single partition using a registered model.
+pub struct PartitionAppender<D: Send + 'static, S = ()> {
+    config: Arc<ContentWriterConfig<D, S>>,
+    partition: Option<PartitionKey>,
+    schema: SchemaRef,
+    content: DataContentType,
+    files: RollingFiles<ModelAppender<D>>,
+}
+
+impl<D: Send + Sync + 'static, S: Send + Sync + 'static> FileAppender for PartitionAppender<D, S> {
+    type Data = D;
+    type Output = Vec<DataFileBuilder>;
+
+    async fn write(&mut self, data: &D) -> Result<()> {
+        self.files
+            .write(data, || async {
+                let appender = self
+                    .config
+                    .next_file(self.partition.as_ref())?
+                    .schema(self.schema.clone())
+                    .content(self.content)
+                    .build()
+                    .await?;
+                Ok(ModelAppender(appender))
+            })
+            .await
     }
-    Ok(())
+
+    fn current_row_num(&self) -> usize {
+        self.files.current_row_num()
+    }
+
+    fn current_written_size(&self) -> usize {
+        self.files.current_written_size()
+    }
+
+    async fn close(self) -> Result<Self::Output> {
+        self.files.close().await
+    }
 }
 
 #[cfg(test)]

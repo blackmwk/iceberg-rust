@@ -25,18 +25,16 @@ mod rolling;
 use std::collections::HashMap;
 use std::fmt;
 
-pub use content::{ContentWriter, ContentWriterBuilder, ContentWriterConfig};
-pub use data::{DataFileAppender, DataWriteBuilder, DataWriter, DataWriterBuilder};
+pub use content::{ContentWriter, ContentWriterBuilder, ContentWriterConfig, PartitionAppender};
+pub use data::{DataWriteBuilder, DataWriter, DataWriterBuilder};
 pub use equality_delete::{
-    EqualityDeleteFileAppender, EqualityDeleteWriteBuilder, EqualityDeleteWriter,
-    EqualityDeleteWriterBuilder,
+    EqualityDeleteWriteBuilder, EqualityDeleteWriter, EqualityDeleteWriterBuilder,
 };
 use futures::Future;
 use futures::future::BoxFuture;
 pub use partitioned::{ClusteredWriter, FanoutWriter, PartitionedWriter};
 pub use position_delete::{
-    PositionDeleteFileAppender, PositionDeleteWriteBuilder, PositionDeleteWriter,
-    PositionDeleteWriterBuilder,
+    PositionDeleteWriteBuilder, PositionDeleteWriter, PositionDeleteWriterBuilder,
 };
 pub use rolling::RollingFileAppender;
 
@@ -45,8 +43,8 @@ use crate::encryption::{SecureKey, StandardKeyMetadata};
 use crate::error::invalid_data;
 use crate::io::OutputFile;
 use crate::spec::{
-    DEFAULT_PARTITION_SPEC_ID, DataContentType, DataFileBuilder, PartitionSpec, SchemaRef,
-    SortOrder, Struct,
+    DEFAULT_PARTITION_SPEC_ID, DataContentType, DataFile, DataFileBuilder, PartitionKey,
+    PartitionSpec, SchemaRef, SortOrder, Struct,
 };
 use crate::{Error, ErrorKind, Result};
 
@@ -155,6 +153,29 @@ impl<W: FileAppender<Output = DataFileBuilder> + 'static> DynFileAppender for W 
 
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<DataFileBuilder>> {
         Box::pin(FileAppender::close(*self))
+    }
+}
+
+struct ModelAppender<D>(Box<dyn DynFileAppender<Data = D>>);
+
+impl<D: Send + 'static> FileAppender for ModelAppender<D> {
+    type Data = D;
+    type Output = DataFileBuilder;
+
+    fn write<'a>(&'a mut self, data: &'a D) -> impl Future<Output = Result<()>> + Send {
+        self.0.write(data)
+    }
+
+    fn current_row_num(&self) -> usize {
+        self.0.current_row_num()
+    }
+
+    fn current_written_size(&self) -> usize {
+        self.0.current_written_size()
+    }
+
+    fn close(self) -> impl Future<Output = Result<DataFileBuilder>> + Send {
+        self.0.close()
     }
 }
 
@@ -342,12 +363,84 @@ where
     pub async fn build(self) -> Result<Box<dyn DynFileAppender<Data = D>>> {
         self.model.open_writer(self.context).await
     }
+
+    async fn build_file(
+        self,
+        finish: impl FnOnce(DataFileBuilder) -> Result<DataFile> + Send,
+    ) -> Result<impl FileAppender<Data = D, Output = DataFile> + fmt::Debug> {
+        Ok(SingleFileAppender {
+            appender: self.build().await?,
+            finish,
+        })
+    }
+}
+
+struct SingleFileAppender<D, F> {
+    appender: Box<dyn DynFileAppender<Data = D>>,
+    finish: F,
+}
+
+impl<D, F> fmt::Debug for SingleFileAppender<D, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SingleFileAppender").finish_non_exhaustive()
+    }
+}
+
+impl<D: Send + 'static, F> FileAppender for SingleFileAppender<D, F>
+where F: FnOnce(DataFileBuilder) -> Result<DataFile> + Send
+{
+    type Data = D;
+    type Output = DataFile;
+
+    fn write<'a>(&'a mut self, data: &'a D) -> impl Future<Output = Result<()>> + Send {
+        self.appender.write(data)
+    }
+
+    fn current_row_num(&self) -> usize {
+        self.appender.current_row_num()
+    }
+
+    fn current_written_size(&self) -> usize {
+        self.appender.current_written_size()
+    }
+
+    async fn close(self) -> Result<DataFile> {
+        (self.finish)(self.appender.close().await?)
+    }
 }
 
 struct ContentMetadata {
     spec_id: i32,
     partition: Struct,
     sort_order_id: Option<i32>,
+}
+
+impl ContentMetadata {
+    fn for_partition(key: Option<&PartitionKey>, sort_order: Option<&SortOrder>) -> Result<Self> {
+        resolve_partition_metadata(
+            key.map(PartitionKey::spec),
+            key.map(|key| key.data().clone()),
+            sort_order,
+        )
+    }
+
+    fn build(&self, mut builder: DataFileBuilder, content: DataContentType) -> Result<DataFile> {
+        builder
+            .content(content)
+            .partition(self.partition.clone())
+            .partition_spec_id(self.spec_id);
+        if let Some(id) = self.sort_order_id {
+            builder.sort_order_id(id);
+        }
+        builder.build().map_err(|e| {
+            let kind = match content {
+                DataContentType::Data => "data",
+                DataContentType::EqualityDeletes => "equality delete",
+                DataContentType::PositionDeletes => "position delete",
+            };
+            invalid_data!("Failed to build {kind} file: {e}")
+        })
+    }
 }
 
 fn validate_partition_tuple(spec: &PartitionSpec, partition: &Struct) -> Result<()> {
@@ -363,9 +456,9 @@ fn validate_partition_tuple(spec: &PartitionSpec, partition: &Struct) -> Result<
 }
 
 fn resolve_partition_metadata(
-    spec: Option<PartitionSpec>,
+    spec: Option<&PartitionSpec>,
     partition: Option<Struct>,
-    sort_order: Option<SortOrder>,
+    sort_order: Option<&SortOrder>,
 ) -> Result<ContentMetadata> {
     let (spec_id, partition) = match (spec, partition) {
         (None, None) => (DEFAULT_PARTITION_SPEC_ID, Struct::empty()),
@@ -383,7 +476,7 @@ fn resolve_partition_metadata(
             ));
         }
         (Some(spec), Some(part)) => {
-            validate_partition_tuple(&spec, &part)?;
+            validate_partition_tuple(spec, &part)?;
             (spec.spec_id(), part)
         }
     };

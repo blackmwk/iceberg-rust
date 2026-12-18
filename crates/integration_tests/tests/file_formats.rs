@@ -93,6 +93,21 @@ fn simple_batch(schema: &Schema, ids: Vec<i32>, names: Vec<Option<&str>>) -> Rec
     .unwrap()
 }
 
+fn id_sort_order(schema: &Schema) -> SortOrder {
+    SortOrder::builder()
+        .with_order_id(5)
+        .with_sort_field(
+            SortField::builder()
+                .source_id(1)
+                .transform(Transform::Identity)
+                .direction(SortDirection::Ascending)
+                .null_order(NullOrder::First)
+                .build(),
+        )
+        .build(schema)
+        .unwrap()
+}
+
 async fn read_metadata_value(
     file_io: &FileIO,
     format: DataFileFormat,
@@ -491,19 +506,6 @@ async fn data_writer_partition_validation_and_metadata(#[case] format: DataFileF
         .unwrap_err();
     assert_eq!(missing_part_err.kind(), ErrorKind::DataInvalid);
 
-    let sort_order = SortOrder::builder()
-        .with_order_id(5)
-        .with_sort_field(
-            SortField::builder()
-                .source_id(1)
-                .transform(Transform::Identity)
-                .direction(SortDirection::Ascending)
-                .null_order(NullOrder::First)
-                .build(),
-        )
-        .build(&schema)
-        .unwrap();
-
     let path = format!("memory:///ok/part.{format}");
     let mut writer = registry
         .data_write_builder::<RecordBatch, ArrowSchemaRef>(
@@ -514,7 +516,7 @@ async fn data_writer_partition_validation_and_metadata(#[case] format: DataFileF
         .schema(schema.clone())
         .spec(part_spec)
         .partition(Struct::from_iter([Some(Literal::int(42))]))
-        .sort_order(sort_order)
+        .sort_order(id_sort_order(&schema))
         .build()
         .await
         .unwrap();
@@ -1442,7 +1444,7 @@ async fn rolling_data_files_preserve_partition_keys_and_rows(
     let config = content_config(&registry, &file_io, format, "data")?
         .target_file_size(target_bytes)
         .encryption(AesKeySize::Bits128);
-    let builder = DataWriterBuilder::new(config, schema.clone());
+    let builder = DataWriterBuilder::new(config, schema.clone()).sort_order(id_sort_order(&schema));
     let key = PartitionKey::new(spec, schema.clone(), partition.clone());
     let mut writer = builder.build(Some(key)).await?;
     for batch in &batches[..writes] {
@@ -1459,8 +1461,10 @@ async fn rolling_data_files_preserve_partition_keys_and_rows(
             file.file_path(),
             format!("memory:///data/id_part=42/part-{i:05}.{format}")
         );
-        assert_eq!(file.partition(), &partition);
-        assert_eq!(file.file_format(), format);
+        assert_eq!(
+            (file.partition(), file.file_format(), file.sort_order_id()),
+            (&partition, format, Some(5))
+        );
         let reader = registry
             .read_builder::<RecordBatch, ArrowSchemaRef>(
                 format,
@@ -1504,6 +1508,7 @@ async fn rolling_deletes_finalize_ids_and_references_per_file(
         schema.clone(),
         [1],
     )
+    .sort_order(id_sort_order(&schema))
     .build(None)
     .await?;
     let mut pos = PositionDeleteWriterBuilder::new(
@@ -1531,9 +1536,28 @@ async fn rolling_deletes_finalize_ids_and_references_per_file(
         (expected_files, expected_files)
     );
     for (i, (eq, pos)) in eq_files.iter().zip(&pos_files).enumerate() {
-        assert_eq!(eq.content_type(), DataContentType::EqualityDeletes);
-        assert_eq!(eq.equality_ids(), Some(vec![1]));
-        assert_eq!(pos.content_type(), DataContentType::PositionDeletes);
+        assert_eq!(
+            (eq.content_type(), eq.equality_ids(), eq.sort_order_id()),
+            (DataContentType::EqualityDeletes, Some(vec![1]), Some(5))
+        );
+        assert_eq!(
+            (pos.content_type(), pos.sort_order_id()),
+            (DataContentType::PositionDeletes, None)
+        );
+        let equality_type =
+            read_metadata_value(&file_io, format, eq.file_path(), "delete-type").await;
+        let equality_ids =
+            read_metadata_value(&file_io, format, eq.file_path(), "delete-field-ids").await;
+        let position_type =
+            read_metadata_value(&file_io, format, pos.file_path(), "delete-type").await;
+        assert_eq!(
+            (
+                equality_type.as_deref(),
+                equality_ids.as_deref(),
+                position_type.as_deref()
+            ),
+            (Some("equality"), Some("1"), Some("position"))
+        );
         assert_eq!(
             pos.referenced_data_file().as_deref(),
             (expected_files == 2).then_some(paths[i])

@@ -70,6 +70,18 @@ impl<W: FileAppender> RollingFiles<W> {
         Ok(())
     }
 
+    pub(super) fn current_row_num(&self) -> usize {
+        self.current
+            .as_ref()
+            .map_or(0, FileAppender::current_row_num)
+    }
+
+    pub(super) fn current_written_size(&self) -> usize {
+        self.current
+            .as_ref()
+            .map_or(0, FileAppender::current_written_size)
+    }
+
     pub(super) async fn close(mut self) -> Result<Vec<W::Output>> {
         self.close_current().await?;
         Ok(self.files)
@@ -98,17 +110,11 @@ where
     }
 
     fn current_row_num(&self) -> usize {
-        self.state
-            .current
-            .as_ref()
-            .map_or(0, FileAppender::current_row_num)
+        self.state.current_row_num()
     }
 
     fn current_written_size(&self) -> usize {
-        self.state
-            .current
-            .as_ref()
-            .map_or(0, FileAppender::current_written_size)
+        self.state.current_written_size()
     }
 
     /// Returns completed files in creation order, including the last partial file.
@@ -119,35 +125,24 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::FileAppender;
-    use crate::formats::test_utils::{CustomEngineSchema, CustomFormatModel, CustomRow};
-    use crate::formats::{DataFileAppender, FormatModelRegistry};
+    use crate::formats::test_utils::{CustomAppender, CustomRow, CustomWriteBuilder};
+    use crate::formats::{FormatWriteBuilder, WriterBuilderContext};
     use crate::io::FileIO;
-    use crate::spec::{DataFileFormat, Schema};
     use crate::{Error, ErrorKind, Result};
 
     #[tokio::test]
     async fn opens_the_next_file_only_after_reaching_the_target() -> Result<()> {
-        let registry = FormatModelRegistry::new();
-        registry.register(CustomFormatModel)?;
         let file_io = FileIO::new_with_memory();
         let path = "memory:///data.orc";
         let mut output = Some(file_io.new_output(path)?);
-        let mut appender = DataFileAppender::rolling(16, || {
+        let mut appender = CustomAppender::rolling(16, || {
             let output = output.take();
-            let registry = &registry;
             async move {
                 let output =
                     output.ok_or_else(|| Error::new(ErrorKind::Unexpected, "no more paths"))?;
-                registry
-                    .data_write_builder::<CustomRow, CustomEngineSchema>(
-                        DataFileFormat::Orc,
-                        output,
-                    )?
-                    .schema(Arc::new(Schema::builder().build()?))
-                    .build()
+                CustomWriteBuilder
+                    .build(WriterBuilderContext::new(output))
                     .await
             }
         });

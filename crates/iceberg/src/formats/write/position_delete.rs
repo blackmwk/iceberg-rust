@@ -18,22 +18,21 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::content::validate_key;
-use super::rolling::RollingFiles;
+use super::content::PartitionAppender;
 use super::{
-    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, DynFileAppender,
-    FileAppender, ModelWriteBuilder, resolve_partition_metadata,
+    ContentMetadata, ContentWriter, ContentWriterBuilder, ContentWriterConfig, FileAppender,
+    ModelWriteBuilder, resolve_partition_metadata,
 };
 use crate::Result;
 use crate::encryption::{SecureKey, StandardKeyMetadata};
-use crate::error::invalid_data;
 use crate::metadata_columns::RESERVED_FIELD_ID_DELETE_FILE_PATH;
 use crate::spec::{
-    DataContentType, DataFile, PartitionKey, PartitionSpec, PrimitiveLiteral, Struct,
+    DataContentType, DataFile, DataFileBuilder, PartitionKey, PartitionSpec, PrimitiveLiteral,
+    Struct,
 };
 use crate::writer::base_writer::position_delete_writer::position_delete_schema;
 
-/// Builder for creating a single-file [`PositionDeleteFileAppender`].
+/// Configures a single position delete file.
 pub struct PositionDeleteWriteBuilder<D, S = ()> {
     model_builder: ModelWriteBuilder<D, S>,
     spec: Option<PartitionSpec>,
@@ -132,77 +131,36 @@ where
         self
     }
 
-    /// Validates configuration and builds the [`PositionDeleteFileAppender`].
-    pub async fn build(self) -> Result<PositionDeleteFileAppender<D>> {
-        let metadata = resolve_partition_metadata(self.spec, self.partition, None)?;
-        let appender = self
-            .model_builder
+    /// Opens a single position delete file and returns its [`DataFile`] on close.
+    pub async fn build(
+        self,
+    ) -> Result<impl FileAppender<Data = D, Output = DataFile> + fmt::Debug> {
+        let metadata = resolve_partition_metadata(self.spec.as_ref(), self.partition, None)?;
+        self.model_builder
             .meta("delete-type", "position")
-            .build()
-            .await?;
-        Ok(PositionDeleteFileAppender { appender, metadata })
+            .build_file(move |builder| build_delete_file(&metadata, builder))
+            .await
     }
 }
 
-/// Single-file writer producing an Iceberg [`DataFile`] with [`DataContentType::PositionDeletes`].
-pub struct PositionDeleteFileAppender<D: Send + 'static> {
-    appender: Box<dyn DynFileAppender<Data = D>>,
-    metadata: ContentMetadata,
-}
-
-impl<D: Send + 'static> fmt::Debug for PositionDeleteFileAppender<D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PositionDeleteFileAppender")
-            .finish_non_exhaustive()
-    }
-}
-
-impl<D: Send + 'static> FileAppender for PositionDeleteFileAppender<D> {
-    type Data = D;
-    type Output = DataFile;
-
-    /// Appends a batch or record of `(file_path, pos)` deletes sorted by `(file_path, pos)`.
-    fn write<'a>(&'a mut self, data: &'a D) -> impl Future<Output = Result<()>> + Send {
-        self.appender.write(data)
-    }
-
-    /// Number of rows written so far.
-    fn current_row_num(&self) -> usize {
-        self.appender.current_row_num()
-    }
-
-    /// Bytes buffered or flushed so far.
-    fn current_written_size(&self) -> usize {
-        self.appender.current_written_size()
-    }
-
-    /// Closes the file and returns the finalized position-delete [`DataFile`].
-    async fn close(self) -> Result<DataFile> {
-        let mut builder = self.appender.close().await?;
-        builder
-            .content(DataContentType::PositionDeletes)
-            .partition(self.metadata.partition)
-            .partition_spec_id(self.metadata.spec_id);
-        let mut data_file = builder
-            .build()
-            .map_err(|e| invalid_data!("Failed to build position delete file: {e}"))?;
-        let referenced = match (
-            data_file
-                .lower_bounds()
-                .get(&RESERVED_FIELD_ID_DELETE_FILE_PATH),
-            data_file
-                .upper_bounds()
-                .get(&RESERVED_FIELD_ID_DELETE_FILE_PATH),
-        ) {
-            (Some(lower), Some(upper)) if lower == upper => match lower.literal() {
-                PrimitiveLiteral::String(path) => Some(path.clone()),
-                _ => None,
-            },
+fn build_delete_file(metadata: &ContentMetadata, builder: DataFileBuilder) -> Result<DataFile> {
+    let mut data_file = metadata.build(builder, DataContentType::PositionDeletes)?;
+    let referenced = match (
+        data_file
+            .lower_bounds()
+            .get(&RESERVED_FIELD_ID_DELETE_FILE_PATH),
+        data_file
+            .upper_bounds()
+            .get(&RESERVED_FIELD_ID_DELETE_FILE_PATH),
+    ) {
+        (Some(lower), Some(upper)) if lower == upper => match lower.literal() {
+            PrimitiveLiteral::String(path) => Some(path.clone()),
             _ => None,
-        };
-        data_file.referenced_data_file = referenced;
-        Ok(data_file)
-    }
+        },
+        _ => None,
+    };
+    data_file.referenced_data_file = referenced;
+    Ok(data_file)
 }
 
 /// Builds a position delete writer for each requested partition.
@@ -212,7 +170,10 @@ pub struct PositionDeleteWriterBuilder<D, S = ()> {
 
 impl<D, S> PositionDeleteWriterBuilder<D, S> {
     /// Configures position delete files for this write.
-    pub fn new(config: ContentWriterConfig<D, S>) -> Self {
+    pub fn new(mut config: ContentWriterConfig<D, S>) -> Self {
+        config
+            .metadata
+            .insert("delete-type".into(), "position".into());
         Self {
             config: Arc::new(config),
         }
@@ -222,46 +183,40 @@ impl<D, S> PositionDeleteWriterBuilder<D, S> {
 impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriterBuilder
     for PositionDeleteWriterBuilder<D, S>
 {
-    type Writer = PositionDeleteWriter<D, S>;
+    type Writer = PositionDeleteWriter<PartitionAppender<D, S>>;
 
     async fn build(&self, partition: Option<PartitionKey>) -> Result<Self::Writer> {
-        validate_key(partition.as_ref())?;
+        let metadata = ContentMetadata::for_partition(partition.as_ref(), None)?;
         Ok(PositionDeleteWriter {
-            config: self.config.clone(),
-            partition,
-            files: RollingFiles::new(self.config.target_bytes),
+            appender: self.config.rolling(
+                partition,
+                position_delete_schema(),
+                DataContentType::PositionDeletes,
+            ),
+            metadata,
         })
     }
 }
 
 /// Writes position delete files for one partition.
-pub struct PositionDeleteWriter<D: Send + 'static, S = ()> {
-    config: Arc<ContentWriterConfig<D, S>>,
-    partition: Option<PartitionKey>,
-    files: RollingFiles<PositionDeleteFileAppender<D>>,
+pub struct PositionDeleteWriter<A: FileAppender<Output = Vec<DataFileBuilder>>> {
+    appender: A,
+    metadata: ContentMetadata,
 }
 
-impl<D: Send + Sync + 'static, S: Send + Sync + 'static> ContentWriter
-    for PositionDeleteWriter<D, S>
-{
-    type Data = D;
+impl<A: FileAppender<Output = Vec<DataFileBuilder>>> ContentWriter for PositionDeleteWriter<A> {
+    type Data = A::Data;
 
-    async fn write(&mut self, data: &D) -> Result<()> {
-        self.files
-            .write(data, || async {
-                let model = self.config.next_file(self.partition.as_ref())?;
-                let mut builder = PositionDeleteWriteBuilder::new(model);
-                if let Some(key) = &self.partition {
-                    builder = builder
-                        .spec(key.spec().clone())
-                        .partition(key.data().clone());
-                }
-                builder.build().await
-            })
-            .await
+    fn write<'a>(&'a mut self, data: &'a A::Data) -> impl Future<Output = Result<()>> + Send {
+        self.appender.write(data)
     }
 
     async fn close(self) -> Result<Vec<DataFile>> {
-        self.files.close().await
+        self.appender
+            .close()
+            .await?
+            .into_iter()
+            .map(|builder| build_delete_file(&self.metadata, builder))
+            .collect()
     }
 }
