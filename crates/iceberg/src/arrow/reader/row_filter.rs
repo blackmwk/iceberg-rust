@@ -52,7 +52,7 @@ use crate::{Error, ErrorKind};
 
 impl ArrowReader {
     /// Applies split selection, pruning and mandatory deletes to a registered Parquet read.
-    pub async fn apply_parquet_filters(
+    pub(crate) async fn apply_parquet_filters(
         mut builder: ParquetRecordBatchStreamBuilder<ArrowFileReader>,
         context: &ReaderBuilderContext<ArrowSchemaRef>,
         positional: bool,
@@ -518,7 +518,7 @@ impl ArrowReader {
     /// each midpoint falls in exactly one task. This matches parquet-mr's `BlockMetaData`
     /// midpoint semantics. For a whole-file task (`start=0, length=fileSize`, as iceberg-rust's
     /// own planner emits) every midpoint lies in range, so all row groups are selected.
-    pub fn filter_row_groups_by_byte_range(
+    pub(super) fn filter_row_groups_by_byte_range(
         parquet_metadata: &Arc<ParquetMetaData>,
         range: Range<u64>,
     ) -> Result<Vec<usize>> {

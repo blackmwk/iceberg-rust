@@ -944,7 +944,7 @@ impl ArrowReader {
 
     /// Resolves Iceberg field IDs and timestamp types and optionally adds the row position column.
     /// The returned flag selects positional projection for files without IDs or a name mapping.
-    pub fn prepare_parquet_metadata(
+    pub(crate) fn prepare_parquet_metadata(
         metadata: ArrowReaderMetadata,
         projected_schema: Option<&Schema>,
         name_mapping: Option<&NameMapping>,
@@ -1019,7 +1019,7 @@ impl ArrowReader {
     }
 
     /// Opens a Parquet reader and loads its footer using the supplied I/O and decryption options.
-    pub async fn build_parquet_reader(
+    pub(crate) async fn build_parquet_reader(
         parquet_reader: Box<dyn FileRead>,
         file_size_in_bytes: u64,
         parquet_read_options: ParquetReadOptions,

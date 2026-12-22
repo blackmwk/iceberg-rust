@@ -23,7 +23,7 @@ pub(crate) use deserializer::Resolved;
 pub(crate) use named_types::define_named_types_once;
 #[cfg(test)]
 pub(crate) use named_types::define_named_types_repeatedly;
-pub use schema::schema_to_avro_schema;
+pub(crate) use schema::schema_to_avro_schema;
 
 /// Creates an Avro writer with deflate compression.
 pub(crate) fn new_writer<W: std::io::Write>(

@@ -20,14 +20,15 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use arrow_schema::{Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use futures::StreamExt;
-use iceberg::arrow::{ArrowBatchReader, ArrowReader, ArrowReaderOptions, RecordBatchTransformer};
-use iceberg::formats::{FileReaderBuilder, ReaderBuilderContext};
-use iceberg::metadata_columns::{
+use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
+
+use crate::arrow::{ArrowBatchReader, ArrowReader, ArrowReaderOptions, RecordBatchTransformer};
+use crate::formats::{FileReaderBuilder, ReaderBuilderContext};
+use crate::metadata_columns::{
     RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_POS,
     RESERVED_FIELD_ID_ROW_ID, is_metadata_field,
 };
-use iceberg::{Error, Result};
-use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
+use crate::{Error, Result};
 
 /// Opens Parquet files as Arrow record batch streams.
 pub struct ParquetReadBuilder;

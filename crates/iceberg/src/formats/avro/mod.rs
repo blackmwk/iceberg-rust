@@ -15,58 +15,60 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Parquet file format model for Apache Iceberg.
+//! Avro file format model for Apache Iceberg.
 //!
-//! Register [`ParquetFormatModel`] with a table's format registry.
+//! Register [`AvroFormatModel`] with a table's format registry.
 //!
 //! ```
 //! use iceberg::formats::FormatModelRegistry;
+//! use iceberg::formats::avro::AvroFormatModel;
 //! use iceberg::table::Table;
-//! use iceberg_format_parquet::ParquetFormatModel;
 //!
 //! let registry = FormatModelRegistry::new();
-//! registry.register(ParquetFormatModel::default())?;
+//! registry.register(AvroFormatModel::default())?;
 //! let table_builder = Table::builder().format_model_registry(registry);
 //! # Ok::<(), iceberg::Error>(())
 //! ```
 
+mod ocf;
 mod read;
 mod write;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef as ArrowSchemaRef;
-use iceberg::formats::FormatModel;
-use iceberg::spec::DataFileFormat;
-pub use read::ParquetReadBuilder;
-pub use write::{ParquetAppenderBuilder, ParquetFileAppender};
+pub use read::AvroReadBuilder;
+pub use write::{AvroAppenderBuilder, AvroFileAppender};
 
-/// [`FormatModel`] for reading and writing Parquet files as Arrow [`RecordBatch`]es.
+use crate::formats::FormatModel;
+use crate::spec::DataFileFormat;
+
+/// [`FormatModel`] for reading and writing Avro Object Container Files as Arrow [`RecordBatch`]es.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
-pub struct ParquetFormatModel;
+pub struct AvroFormatModel;
 
-impl ParquetFormatModel {
-    /// Creates a new [`ParquetFormatModel`].
+impl AvroFormatModel {
+    /// Creates a new [`AvroFormatModel`].
     pub fn new() -> Self {
         Self
     }
 }
 
-impl FormatModel for ParquetFormatModel {
+impl FormatModel for AvroFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type ReadBuilder = ParquetReadBuilder;
-    type AppenderBuilder = ParquetAppenderBuilder;
+    type ReadBuilder = AvroReadBuilder;
+    type AppenderBuilder = AvroAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
-        DataFileFormat::Parquet
+        DataFileFormat::Avro
     }
 
     fn read_builder(&self) -> Self::ReadBuilder {
-        ParquetReadBuilder
+        AvroReadBuilder
     }
 
     fn appender_builder(&self) -> Self::AppenderBuilder {
-        ParquetAppenderBuilder
+        AvroAppenderBuilder
     }
 }

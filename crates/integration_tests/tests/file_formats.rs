@@ -32,6 +32,8 @@ use futures::TryStreamExt;
 use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::encryption::{AesKeySize, SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
+use iceberg::formats::avro::{AvroAppenderBuilder, AvroFormatModel};
+use iceberg::formats::parquet::{ParquetAppenderBuilder, ParquetFormatModel, ParquetReadBuilder};
 use iceberg::formats::{
     AppenderBuilderContext, ClusteredWriter, ContentWriter, ContentWriterBuilder,
     ContentWriterConfig, DataWriterBuilder, EqualityDeleteWriterBuilder, FanoutWriter,
@@ -54,8 +56,6 @@ use iceberg::writer::file_writer::location_generator::{
     DefaultFileNameGenerator, DefaultLocationGenerator, FileNameGenerator, LocationGenerator,
 };
 use iceberg::{Catalog, CatalogBuilder, ErrorKind, NamespaceIdent, TableCreation};
-use iceberg_format_avro::{AvroAppenderBuilder, AvroFormatModel};
-use iceberg_format_parquet::{ParquetAppenderBuilder, ParquetFormatModel};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use rstest::rstest;
@@ -2141,7 +2141,7 @@ struct TrackingReadBuilder(TrackedReads);
 impl FileReaderBuilder for TrackingReadBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type Reader = <iceberg_format_parquet::ParquetReadBuilder as FileReaderBuilder>::Reader;
+    type Reader = <ParquetReadBuilder as FileReaderBuilder>::Reader;
 
     async fn build(
         &self,

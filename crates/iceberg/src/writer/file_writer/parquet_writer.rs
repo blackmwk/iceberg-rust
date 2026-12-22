@@ -121,7 +121,7 @@ impl ParquetWriterBuilder {
     }
 
     /// Sets the user-defined entries in the Parquet footer.
-    pub fn with_key_value_metadata(
+    pub(crate) fn with_key_value_metadata(
         mut self,
         metadata: Vec<parquet::file::metadata::KeyValue>,
     ) -> Self {
@@ -149,7 +149,7 @@ impl ParquetWriterBuilder {
     }
 
     /// Builds a writer with the supplied file key, falling back to the configured encryption manager.
-    pub fn build_with_key_metadata(
+    pub(crate) fn build_with_key_metadata(
         &self,
         output_file: OutputFile,
         key_metadata: Option<StandardKeyMetadata>,
@@ -791,7 +791,7 @@ impl ParquetWriter {
     }
 
     /// Finishes one Parquet file, including a valid empty file when no rows were written.
-    pub async fn close_file(mut self) -> Result<DataFileBuilder> {
+    pub(crate) async fn close_file(mut self) -> Result<DataFileBuilder> {
         let writer = self.ensure_writer().await?;
         let metadata = writer.finish().await.map_err(|err| {
             Error::new(ErrorKind::Unexpected, "Failed to finish parquet writer.").with_source(err)

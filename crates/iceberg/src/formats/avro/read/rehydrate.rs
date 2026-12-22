@@ -25,10 +25,11 @@ use arrow_array::{
 use arrow_schema::{
     DataType, Field, Fields, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef, TimeUnit,
 };
-use iceberg::arrow::{DEFAULT_MAP_FIELD_NAME, FIELD_ID_META_KEY, assign_field_ids};
-use iceberg::spec::{NameMapping, PrimitiveType, Schema, Type};
-use iceberg::{Error, ErrorKind, Result};
 use serde_json::Value as JsonValue;
+
+use crate::arrow::{DEFAULT_MAP_FIELD_NAME, FIELD_ID_META_KEY, assign_field_ids};
+use crate::spec::{NameMapping, PrimitiveType, Schema, Type};
+use crate::{Error, ErrorKind, Result};
 
 fn non_null_avro_branch(avro_type: &JsonValue) -> &JsonValue {
     match avro_type.as_array().map(Vec::as_slice) {

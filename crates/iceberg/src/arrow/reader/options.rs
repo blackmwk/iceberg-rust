@@ -122,7 +122,7 @@ impl ArrowReaderOptions {
     }
 
     /// Resolves Parquet scan properties and the page indexes needed by this file.
-    pub fn for_parquet_read<S>(
+    pub(crate) fn for_parquet_read<S>(
         context: &crate::formats::ReaderBuilderContext<S>,
     ) -> crate::Result<Self> {
         fn property<T: std::str::FromStr>(

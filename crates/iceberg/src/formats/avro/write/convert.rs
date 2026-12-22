@@ -20,9 +20,10 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, ListArray, MapArray, StructArray};
 use arrow_schema::{DataType, Field, FieldRef, Fields};
-use iceberg::spec::{PrimitiveType, Type};
-use iceberg::{Error, ErrorKind, Result};
 use serde_json::Value as JsonValue;
+
+use crate::spec::{PrimitiveType, Type};
+use crate::{Error, ErrorKind, Result};
 
 pub(super) fn annotate_avro_timestamps(avro_val: &mut JsonValue, iceberg_type: &Type) {
     match avro_val {

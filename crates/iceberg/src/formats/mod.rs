@@ -21,8 +21,13 @@
 //! data and schema types. Each build takes a per-file [`ReaderBuilderContext`] or
 //! [`AppenderBuilderContext`]. A [`FormatModelRegistry`] exposes the same implementations
 //! through the shared, object-safe traits in [`dynamic`].
+//!
+//! Register [`avro::AvroFormatModel`] and [`parquet::ParquetFormatModel`] explicitly
+//! to use the built-in Arrow models through the registry.
 
+pub mod avro;
 mod model;
+pub mod parquet;
 mod read;
 mod registry;
 #[cfg(test)]

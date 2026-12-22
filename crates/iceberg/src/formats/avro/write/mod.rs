@@ -29,25 +29,25 @@ use arrow_avro::schema::SCHEMA_METADATA_KEY;
 use arrow_avro::writer::{Writer as ArrowAvroWriter, WriterBuilder as AvroWriterBuilder};
 use arrow_schema::{FieldRef, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use bytes::Bytes;
-use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
-use iceberg::avro::schema_to_avro_schema;
-use iceberg::encryption::{EncryptedOutputFile, StandardKeyMetadata};
-use iceberg::formats::{
-    AppenderBuilderContext, FileAppender, FileAppenderBuilder, ensure_output_writable,
-    resolve_encryption_key_metadata,
-};
-use iceberg::io::OutputFile;
-use iceberg::metadata_columns::RESERVED_FIELD_ID_DELETE_FILE_PATH;
-use iceberg::spec::{DataContentType, DataFileBuilder, DataFileFormat, Datum, Struct, Type};
-use iceberg::writer::base_writer::position_delete_writer::{
-    position_delete_schema, validate_position_delete_batch,
-};
-use iceberg::{Error, ErrorKind, Result};
 
 use self::convert::{
     annotate_avro_timestamps, rewrite_array_for_avro_writer, rewrite_field_for_avro_writer,
 };
-use crate::ocf::{IcebergAvroOcfFormat, OCF_META_PREFIX};
+use super::ocf::{IcebergAvroOcfFormat, OCF_META_PREFIX};
+use crate::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
+use crate::avro::schema_to_avro_schema;
+use crate::encryption::{EncryptedOutputFile, StandardKeyMetadata};
+use crate::formats::{
+    AppenderBuilderContext, FileAppender, FileAppenderBuilder, ensure_output_writable,
+    resolve_encryption_key_metadata,
+};
+use crate::io::OutputFile;
+use crate::metadata_columns::RESERVED_FIELD_ID_DELETE_FILE_PATH;
+use crate::spec::{DataContentType, DataFileBuilder, DataFileFormat, Datum, Struct, Type};
+use crate::writer::base_writer::position_delete_writer::{
+    position_delete_schema, validate_position_delete_batch,
+};
+use crate::{Error, ErrorKind, Result};
 
 const PROPERTY_AVRO_COMPRESSION: &str = "write.avro.compression-codec";
 const PROPERTY_DELETE_AVRO_COMPRESSION: &str = "write.delete.avro.compression-codec";

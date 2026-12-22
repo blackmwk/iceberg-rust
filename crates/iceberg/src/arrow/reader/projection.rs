@@ -48,7 +48,7 @@ use crate::{Error, ErrorKind};
 
 impl ArrowReader {
     /// Locates a stored row lineage column by its embedded Iceberg field ID.
-    pub fn parquet_row_lineage_leaf(
+    pub(crate) fn parquet_row_lineage_leaf(
         reader: &ParquetRecordBatchStreamBuilder<ArrowFileReader>,
         field_id: i32,
         positional: bool,
@@ -120,7 +120,7 @@ impl ArrowReader {
     }
 
     /// Selects Parquet leaves for projected Iceberg field IDs.
-    pub fn get_arrow_projection_mask(
+    pub(crate) fn get_arrow_projection_mask(
         field_ids: &[i32],
         iceberg_schema_of_task: &Schema,
         parquet_schema: &SchemaDescriptor,

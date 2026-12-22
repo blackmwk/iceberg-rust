@@ -27,15 +27,15 @@ use arrow_avro::schema::SCHEMA_METADATA_KEY;
 use arrow_schema::{DataType, Field, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use arrow_select::filter::filter_record_batch;
 use futures::StreamExt;
-use iceberg::arrow::{ArrowBatchReader, FIELD_ID_META_KEY, RecordBatchTransformer};
-use iceberg::encryption::{EncryptedInputFile, StandardKeyMetadata};
-use iceberg::formats::{FileReader, FileReaderBuilder, ReaderBuilderContext};
-use iceberg::metadata_columns::{RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_POS};
-use iceberg::{Error, ErrorKind, Result};
 use serde_json::Value as JsonValue;
 
 use self::rehydrate::{avro_json_has_field_ids, rehydrate_avro_batch};
-use crate::ocf::slice_ocf_by_byte_range;
+use super::ocf::slice_ocf_by_byte_range;
+use crate::arrow::{ArrowBatchReader, FIELD_ID_META_KEY, RecordBatchTransformer};
+use crate::encryption::{EncryptedInputFile, StandardKeyMetadata};
+use crate::formats::{FileReader, FileReaderBuilder, ReaderBuilderContext};
+use crate::metadata_columns::{RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_POS};
+use crate::{Error, ErrorKind, Result};
 
 /// Opens Avro files as Arrow record batch streams.
 pub struct AvroReadBuilder;

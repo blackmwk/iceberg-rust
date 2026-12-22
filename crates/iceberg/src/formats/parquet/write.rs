@@ -20,19 +20,20 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef as ArrowSchemaRef;
-use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
-use iceberg::formats::{
+use parquet::file::metadata::KeyValue;
+
+use crate::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
+use crate::formats::{
     AppenderBuilderContext, FileAppender, FileAppenderBuilder, ensure_output_writable,
     resolve_encryption_key_metadata,
 };
-use iceberg::spec::{DataContentType, DataFileBuilder, SchemaRef, TableProperties};
-use iceberg::writer::CurrentFileStatus;
-use iceberg::writer::base_writer::position_delete_writer::{
+use crate::spec::{DataContentType, DataFileBuilder, SchemaRef, TableProperties};
+use crate::writer::CurrentFileStatus;
+use crate::writer::base_writer::position_delete_writer::{
     position_delete_schema, validate_position_delete_batch,
 };
-use iceberg::writer::file_writer::{FileWriter, ParquetWriter, ParquetWriterBuilder};
-use iceberg::{Error, ErrorKind, Result};
-use parquet::file::metadata::KeyValue;
+use crate::writer::file_writer::{FileWriter, ParquetWriter, ParquetWriterBuilder};
+use crate::{Error, ErrorKind, Result};
 
 /// Opens single-file Parquet writers for Arrow record batches.
 pub struct ParquetAppenderBuilder;

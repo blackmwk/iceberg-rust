@@ -25,8 +25,9 @@ use arrow_avro::schema::SCHEMA_METADATA_KEY;
 use arrow_avro::writer::format::AvroFormat;
 use arrow_schema::Schema as ArrowSchema;
 use bytes::Bytes;
-use iceberg::{Error, ErrorKind, Result};
 use rand::RngCore;
+
+use crate::{Error, ErrorKind, Result};
 
 const OCF_MAGIC: &[u8; 4] = b"Obj\x01";
 const OCF_SYNC_SIZE: usize = 16;

@@ -75,15 +75,6 @@ pub fn iceberg::arrow::ArrowFileReader::get_bytes(&mut self, range: core::ops::r
 pub fn iceberg::arrow::ArrowFileReader::get_metadata(&mut self, options: core::option::Option<&parquet::arrow::arrow_reader::ArrowReaderOptions>) -> futures_core::future::BoxFuture<'_, parquet::errors::Result<alloc::sync::Arc<parquet::file::metadata::ParquetMetaData>>>
 pub struct iceberg::arrow::ArrowReader
 impl iceberg::arrow::ArrowReader
-pub async fn iceberg::arrow::ArrowReader::apply_parquet_filters(builder: parquet::arrow::async_reader::ParquetRecordBatchStreamBuilder<iceberg::arrow::ArrowFileReader>, context: &iceberg::formats::ReaderBuilderContext<arrow_schema::schema::SchemaRef>, positional: bool, options: &iceberg::arrow::ArrowReaderOptions) -> iceberg::Result<parquet::arrow::async_reader::ParquetRecordBatchStreamBuilder<iceberg::arrow::ArrowFileReader>>
-pub fn iceberg::arrow::ArrowReader::filter_row_groups_by_byte_range(parquet_metadata: &alloc::sync::Arc<parquet::file::metadata::ParquetMetaData>, range: core::ops::range::Range<u64>) -> iceberg::Result<alloc::vec::Vec<usize>>
-impl iceberg::arrow::ArrowReader
-pub async fn iceberg::arrow::ArrowReader::build_parquet_reader(parquet_reader: alloc::boxed::Box<dyn iceberg::io::FileRead>, file_size_in_bytes: u64, parquet_read_options: iceberg::arrow::ParquetReadOptions, key_metadata: core::option::Option<&[u8]>) -> iceberg::Result<(iceberg::arrow::ArrowFileReader, parquet::arrow::arrow_reader::ArrowReaderMetadata)>
-pub fn iceberg::arrow::ArrowReader::prepare_parquet_metadata(metadata: parquet::arrow::arrow_reader::ArrowReaderMetadata, projected_schema: core::option::Option<&iceberg::spec::Schema>, name_mapping: core::option::Option<&iceberg::spec::NameMapping>, install_row_number: bool) -> iceberg::Result<(parquet::arrow::arrow_reader::ArrowReaderMetadata, bool)>
-impl iceberg::arrow::ArrowReader
-pub fn iceberg::arrow::ArrowReader::get_arrow_projection_mask(field_ids: &[i32], iceberg_schema_of_task: &iceberg::spec::Schema, parquet_schema: &parquet::schema::types::SchemaDescriptor, arrow_schema: &arrow_schema::schema::SchemaRef, use_fallback: bool) -> iceberg::Result<parquet::arrow::ProjectionMask>
-pub fn iceberg::arrow::ArrowReader::parquet_row_lineage_leaf(reader: &parquet::arrow::async_reader::ParquetRecordBatchStreamBuilder<iceberg::arrow::ArrowFileReader>, field_id: i32, positional: bool) -> iceberg::Result<core::option::Option<usize>>
-impl iceberg::arrow::ArrowReader
 pub fn iceberg::arrow::ArrowReader::read(self, tasks: iceberg::scan::FileScanTaskStream) -> iceberg::Result<iceberg::scan::ScanResult>
 impl core::clone::Clone for iceberg::arrow::ArrowReader
 pub fn iceberg::arrow::ArrowReader::clone(&self) -> iceberg::arrow::ArrowReader
@@ -99,7 +90,6 @@ impl iceberg::arrow::ArrowReaderOptions
 pub fn iceberg::arrow::ArrowReaderOptions::batch_size(&self) -> core::option::Option<usize>
 pub fn iceberg::arrow::ArrowReaderOptions::bloom_filter_enabled(&self) -> bool
 pub fn iceberg::arrow::ArrowReaderOptions::data_file_concurrency_limit(&self) -> core::option::Option<usize>
-pub fn iceberg::arrow::ArrowReaderOptions::for_parquet_read<S>(context: &iceberg::formats::ReaderBuilderContext<S>) -> iceberg::Result<Self>
 pub fn iceberg::arrow::ArrowReaderOptions::parquet_options(&self) -> &iceberg::arrow::ParquetReadOptions
 pub fn iceberg::arrow::ArrowReaderOptions::row_group_filtering_enabled(&self) -> bool
 pub fn iceberg::arrow::ArrowReaderOptions::row_selection_enabled(&self) -> bool
@@ -220,8 +210,6 @@ pub fn iceberg::arrow::read_manifest_list<B: core::convert::AsRef<[u8]>>(bytes: 
 pub fn iceberg::arrow::schema_to_arrow_schema(schema: &iceberg::spec::Schema) -> iceberg::Result<arrow_schema::schema::Schema>
 pub fn iceberg::arrow::strip_metadata_from_schema(schema: &arrow_schema::schema::Schema) -> iceberg::Result<arrow_schema::schema::Schema>
 pub fn iceberg::arrow::type_to_arrow_type(ty: &iceberg::spec::Type) -> iceberg::Result<arrow_schema::datatype::DataType>
-pub mod iceberg::avro
-pub fn iceberg::avro::schema_to_avro_schema(name: impl alloc::string::ToString, schema: &iceberg::spec::Schema) -> iceberg::Result<apache_avro::schema::Schema>
 pub mod iceberg::cache
 pub trait iceberg::cache::ObjectCache<K, V>: core::marker::Send + core::marker::Sync
 pub fn iceberg::cache::ObjectCache::get(&self, key: &K) -> core::option::Option<V>
@@ -807,6 +795,44 @@ pub fn iceberg::expr::UnaryExpression<T>::bind(&self, schema: iceberg::spec::Sch
 pub type iceberg::expr::BoundTerm = iceberg::expr::BoundReference
 pub type iceberg::expr::Term = iceberg::expr::Reference
 pub mod iceberg::formats
+pub mod iceberg::formats::avro
+pub struct iceberg::formats::avro::AvroAppenderBuilder
+impl iceberg::formats::FileAppenderBuilder for iceberg::formats::avro::AvroAppenderBuilder
+pub type iceberg::formats::avro::AvroAppenderBuilder::Appender = iceberg::formats::avro::AvroFileAppender
+pub type iceberg::formats::avro::AvroAppenderBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroAppenderBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::avro::AvroAppenderBuilder::build(&self, context: iceberg::formats::AppenderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Appender>
+pub struct iceberg::formats::avro::AvroFileAppender
+impl iceberg::formats::FileAppender for iceberg::formats::avro::AvroFileAppender
+pub type iceberg::formats::avro::AvroFileAppender::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroFileAppender::Output = iceberg::spec::DataFileBuilder
+pub async fn iceberg::formats::avro::AvroFileAppender::close(self) -> iceberg::Result<iceberg::spec::DataFileBuilder>
+pub fn iceberg::formats::avro::AvroFileAppender::current_row_num(&self) -> usize
+pub fn iceberg::formats::avro::AvroFileAppender::current_written_size(&self) -> usize
+pub async fn iceberg::formats::avro::AvroFileAppender::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
+#[non_exhaustive] pub struct iceberg::formats::avro::AvroFormatModel
+impl iceberg::formats::avro::AvroFormatModel
+pub fn iceberg::formats::avro::AvroFormatModel::new() -> Self
+impl core::clone::Clone for iceberg::formats::avro::AvroFormatModel
+pub fn iceberg::formats::avro::AvroFormatModel::clone(&self) -> iceberg::formats::avro::AvroFormatModel
+impl core::default::Default for iceberg::formats::avro::AvroFormatModel
+pub fn iceberg::formats::avro::AvroFormatModel::default() -> iceberg::formats::avro::AvroFormatModel
+impl core::fmt::Debug for iceberg::formats::avro::AvroFormatModel
+pub fn iceberg::formats::avro::AvroFormatModel::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::formats::FormatModel for iceberg::formats::avro::AvroFormatModel
+pub type iceberg::formats::avro::AvroFormatModel::AppenderBuilder = iceberg::formats::avro::AvroAppenderBuilder
+pub type iceberg::formats::avro::AvroFormatModel::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroFormatModel::ReadBuilder = iceberg::formats::avro::AvroReadBuilder
+pub type iceberg::formats::avro::AvroFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub fn iceberg::formats::avro::AvroFormatModel::appender_builder(&self) -> Self::AppenderBuilder
+pub fn iceberg::formats::avro::AvroFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::avro::AvroFormatModel::read_builder(&self) -> Self::ReadBuilder
+pub struct iceberg::formats::avro::AvroReadBuilder
+impl iceberg::formats::FileReaderBuilder for iceberg::formats::avro::AvroReadBuilder
+pub type iceberg::formats::avro::AvroReadBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroReadBuilder::Reader = iceberg::arrow::ArrowBatchReader
+pub type iceberg::formats::avro::AvroReadBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::avro::AvroReadBuilder::build(&self, context: iceberg::formats::ReaderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Reader>
 pub mod iceberg::formats::dynamic
 pub trait iceberg::formats::dynamic::DynFileAppender: core::marker::Send + 'static
 pub type iceberg::formats::dynamic::DynFileAppender::Data: core::marker::Send + 'static
@@ -832,10 +858,48 @@ impl<M: iceberg::formats::FormatModel> iceberg::formats::dynamic::DynFormatModel
 pub type M::Data = <M as iceberg::formats::FormatModel>::Data
 pub type M::Schema = <M as iceberg::formats::FormatModel>::Schema
 pub fn M::format(&self) -> iceberg::spec::DataFileFormat
-pub fn M::open_reader(&self, context: iceberg::formats::ReaderBuilderContext<<M as iceberg::formats::FormatModel>::Schema>) -> futures_core::future::BoxFuture<'_, iceberg::Result<iceberg::formats::BoxFileReader<<M as iceberg::formats::FormatModel>::Data, <M as iceberg::formats::FormatModel>::Schema>>>
-pub fn M::open_writer(&self, context: iceberg::formats::AppenderBuilderContext<<M as iceberg::formats::FormatModel>::Schema>) -> futures_core::future::BoxFuture<'_, iceberg::Result<iceberg::formats::dynamic::BoxFileAppender<<M as iceberg::formats::FormatModel>::Data, iceberg::spec::DataFileBuilder>>>
+pub fn M::open_reader(&self, context: iceberg::formats::ReaderBuilderContext<<M as iceberg::formats::FormatModel>::Schema>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::pin::Pin<alloc::boxed::Box<dyn iceberg::formats::FileReader<Data = <M as iceberg::formats::FormatModel>::Data, Schema = <M as iceberg::formats::FormatModel>::Schema, Item = core::result::Result<<M as iceberg::formats::FormatModel>::Data, iceberg::Error>>>>, iceberg::Error>> + core::marker::Send + '_)>>
+pub fn M::open_writer(&self, context: iceberg::formats::AppenderBuilderContext<<M as iceberg::formats::FormatModel>::Schema>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::boxed::Box<dyn iceberg::formats::dynamic::DynFileAppender<Output = iceberg::spec::DataFileBuilder, Data = <M as iceberg::formats::FormatModel>::Data>>, iceberg::Error>> + core::marker::Send + '_)>>
 pub type iceberg::formats::dynamic::BoxFileAppender<D, O> = alloc::boxed::Box<dyn iceberg::formats::dynamic::DynFileAppender<Data = D, Output = O>>
 pub type iceberg::formats::dynamic::DynFormatModelRef<D, S> = alloc::sync::Arc<dyn iceberg::formats::dynamic::DynFormatModel<Data = D, Schema = S>>
+pub mod iceberg::formats::parquet
+pub struct iceberg::formats::parquet::ParquetAppenderBuilder
+impl iceberg::formats::FileAppenderBuilder for iceberg::formats::parquet::ParquetAppenderBuilder
+pub type iceberg::formats::parquet::ParquetAppenderBuilder::Appender = iceberg::formats::parquet::ParquetFileAppender
+pub type iceberg::formats::parquet::ParquetAppenderBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetAppenderBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::parquet::ParquetAppenderBuilder::build(&self, context: iceberg::formats::AppenderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Appender>
+pub struct iceberg::formats::parquet::ParquetFileAppender
+impl iceberg::formats::FileAppender for iceberg::formats::parquet::ParquetFileAppender
+pub type iceberg::formats::parquet::ParquetFileAppender::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetFileAppender::Output = iceberg::spec::DataFileBuilder
+pub async fn iceberg::formats::parquet::ParquetFileAppender::close(self) -> iceberg::Result<iceberg::spec::DataFileBuilder>
+pub fn iceberg::formats::parquet::ParquetFileAppender::current_row_num(&self) -> usize
+pub fn iceberg::formats::parquet::ParquetFileAppender::current_written_size(&self) -> usize
+pub async fn iceberg::formats::parquet::ParquetFileAppender::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
+#[non_exhaustive] pub struct iceberg::formats::parquet::ParquetFormatModel
+impl iceberg::formats::parquet::ParquetFormatModel
+pub fn iceberg::formats::parquet::ParquetFormatModel::new() -> Self
+impl core::clone::Clone for iceberg::formats::parquet::ParquetFormatModel
+pub fn iceberg::formats::parquet::ParquetFormatModel::clone(&self) -> iceberg::formats::parquet::ParquetFormatModel
+impl core::default::Default for iceberg::formats::parquet::ParquetFormatModel
+pub fn iceberg::formats::parquet::ParquetFormatModel::default() -> iceberg::formats::parquet::ParquetFormatModel
+impl core::fmt::Debug for iceberg::formats::parquet::ParquetFormatModel
+pub fn iceberg::formats::parquet::ParquetFormatModel::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl iceberg::formats::FormatModel for iceberg::formats::parquet::ParquetFormatModel
+pub type iceberg::formats::parquet::ParquetFormatModel::AppenderBuilder = iceberg::formats::parquet::ParquetAppenderBuilder
+pub type iceberg::formats::parquet::ParquetFormatModel::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetFormatModel::ReadBuilder = iceberg::formats::parquet::ParquetReadBuilder
+pub type iceberg::formats::parquet::ParquetFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub fn iceberg::formats::parquet::ParquetFormatModel::appender_builder(&self) -> Self::AppenderBuilder
+pub fn iceberg::formats::parquet::ParquetFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::parquet::ParquetFormatModel::read_builder(&self) -> Self::ReadBuilder
+pub struct iceberg::formats::parquet::ParquetReadBuilder
+impl iceberg::formats::FileReaderBuilder for iceberg::formats::parquet::ParquetReadBuilder
+pub type iceberg::formats::parquet::ParquetReadBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetReadBuilder::Reader = iceberg::arrow::ArrowBatchReader
+pub type iceberg::formats::parquet::ParquetReadBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::parquet::ParquetReadBuilder::build(&self, context: iceberg::formats::ReaderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Reader>
 #[non_exhaustive] pub enum iceberg::formats::FileCreationMode
 pub iceberg::formats::FileCreationMode::FailIfExists
 pub iceberg::formats::FileCreationMode::Overwrite
@@ -1093,6 +1157,20 @@ pub fn iceberg::formats::FileAppender::close(self) -> impl core::future::future:
 pub fn iceberg::formats::FileAppender::current_row_num(&self) -> usize
 pub fn iceberg::formats::FileAppender::current_written_size(&self) -> usize
 pub fn iceberg::formats::FileAppender::write<'a>(&'a mut self, data: &'a Self::Data) -> impl core::future::future::Future<Output = iceberg::Result<()>> + core::marker::Send
+impl iceberg::formats::FileAppender for iceberg::formats::avro::AvroFileAppender
+pub type iceberg::formats::avro::AvroFileAppender::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroFileAppender::Output = iceberg::spec::DataFileBuilder
+pub async fn iceberg::formats::avro::AvroFileAppender::close(self) -> iceberg::Result<iceberg::spec::DataFileBuilder>
+pub fn iceberg::formats::avro::AvroFileAppender::current_row_num(&self) -> usize
+pub fn iceberg::formats::avro::AvroFileAppender::current_written_size(&self) -> usize
+pub async fn iceberg::formats::avro::AvroFileAppender::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
+impl iceberg::formats::FileAppender for iceberg::formats::parquet::ParquetFileAppender
+pub type iceberg::formats::parquet::ParquetFileAppender::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetFileAppender::Output = iceberg::spec::DataFileBuilder
+pub async fn iceberg::formats::parquet::ParquetFileAppender::close(self) -> iceberg::Result<iceberg::spec::DataFileBuilder>
+pub fn iceberg::formats::parquet::ParquetFileAppender::current_row_num(&self) -> usize
+pub fn iceberg::formats::parquet::ParquetFileAppender::current_written_size(&self) -> usize
+pub async fn iceberg::formats::parquet::ParquetFileAppender::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
 impl<B, L, N> iceberg::formats::FileAppender for iceberg::formats::RollingFileAppender<B, L, N> where B: iceberg::formats::FileAppenderBuilder, <B as iceberg::formats::FileAppenderBuilder>::Schema: core::clone::Clone, <B as iceberg::formats::FileAppenderBuilder>::Data: core::marker::Sync, L: iceberg::writer::file_writer::location_generator::LocationGenerator, N: iceberg::writer::file_writer::location_generator::FileNameGenerator
 pub type iceberg::formats::RollingFileAppender<B, L, N>::Data = <B as iceberg::formats::FileAppenderBuilder>::Data
 pub type iceberg::formats::RollingFileAppender<B, L, N>::Output = alloc::vec::Vec<iceberg::spec::DataFileBuilder>
@@ -1105,6 +1183,16 @@ pub type iceberg::formats::FileAppenderBuilder::Appender: iceberg::formats::File
 pub type iceberg::formats::FileAppenderBuilder::Data: core::marker::Send + 'static
 pub type iceberg::formats::FileAppenderBuilder::Schema: core::marker::Send + core::marker::Sync + 'static
 pub fn iceberg::formats::FileAppenderBuilder::build(&self, context: iceberg::formats::AppenderBuilderContext<Self::Schema>) -> impl core::future::future::Future<Output = iceberg::Result<Self::Appender>> + core::marker::Send
+impl iceberg::formats::FileAppenderBuilder for iceberg::formats::avro::AvroAppenderBuilder
+pub type iceberg::formats::avro::AvroAppenderBuilder::Appender = iceberg::formats::avro::AvroFileAppender
+pub type iceberg::formats::avro::AvroAppenderBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroAppenderBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::avro::AvroAppenderBuilder::build(&self, context: iceberg::formats::AppenderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Appender>
+impl iceberg::formats::FileAppenderBuilder for iceberg::formats::parquet::ParquetAppenderBuilder
+pub type iceberg::formats::parquet::ParquetAppenderBuilder::Appender = iceberg::formats::parquet::ParquetFileAppender
+pub type iceberg::formats::parquet::ParquetAppenderBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetAppenderBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::parquet::ParquetAppenderBuilder::build(&self, context: iceberg::formats::AppenderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Appender>
 impl<D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static> iceberg::formats::FileAppenderBuilder for iceberg::formats::dynamic::DynFormatModelRef<D, S>
 pub type iceberg::formats::dynamic::DynFormatModelRef<D, S>::Appender = iceberg::formats::write::ModelAppender<D>
 pub type iceberg::formats::dynamic::DynFormatModelRef<D, S>::Data = D
@@ -1123,6 +1211,16 @@ pub type iceberg::formats::FileReaderBuilder::Data: core::marker::Send + 'static
 pub type iceberg::formats::FileReaderBuilder::Reader: iceberg::formats::FileReader<Data = Self::Data, Schema = Self::Schema>
 pub type iceberg::formats::FileReaderBuilder::Schema: core::marker::Send + core::marker::Sync + 'static
 pub fn iceberg::formats::FileReaderBuilder::build(&self, context: iceberg::formats::ReaderBuilderContext<Self::Schema>) -> impl core::future::future::Future<Output = iceberg::Result<Self::Reader>> + core::marker::Send
+impl iceberg::formats::FileReaderBuilder for iceberg::formats::avro::AvroReadBuilder
+pub type iceberg::formats::avro::AvroReadBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroReadBuilder::Reader = iceberg::arrow::ArrowBatchReader
+pub type iceberg::formats::avro::AvroReadBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::avro::AvroReadBuilder::build(&self, context: iceberg::formats::ReaderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Reader>
+impl iceberg::formats::FileReaderBuilder for iceberg::formats::parquet::ParquetReadBuilder
+pub type iceberg::formats::parquet::ParquetReadBuilder::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetReadBuilder::Reader = iceberg::arrow::ArrowBatchReader
+pub type iceberg::formats::parquet::ParquetReadBuilder::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub async fn iceberg::formats::parquet::ParquetReadBuilder::build(&self, context: iceberg::formats::ReaderBuilderContext<Self::Schema>) -> iceberg::Result<Self::Reader>
 pub trait iceberg::formats::FormatModel: core::fmt::Debug + core::marker::Send + core::marker::Sync + 'static
 pub type iceberg::formats::FormatModel::AppenderBuilder: iceberg::formats::FileAppenderBuilder<Data = Self::Data, Schema = Self::Schema>
 pub type iceberg::formats::FormatModel::Data: core::marker::Send + 'static
@@ -1131,6 +1229,22 @@ pub type iceberg::formats::FormatModel::Schema: core::marker::Send + core::marke
 pub fn iceberg::formats::FormatModel::appender_builder(&self) -> Self::AppenderBuilder
 pub fn iceberg::formats::FormatModel::format(&self) -> iceberg::spec::DataFileFormat
 pub fn iceberg::formats::FormatModel::read_builder(&self) -> Self::ReadBuilder
+impl iceberg::formats::FormatModel for iceberg::formats::avro::AvroFormatModel
+pub type iceberg::formats::avro::AvroFormatModel::AppenderBuilder = iceberg::formats::avro::AvroAppenderBuilder
+pub type iceberg::formats::avro::AvroFormatModel::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::avro::AvroFormatModel::ReadBuilder = iceberg::formats::avro::AvroReadBuilder
+pub type iceberg::formats::avro::AvroFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub fn iceberg::formats::avro::AvroFormatModel::appender_builder(&self) -> Self::AppenderBuilder
+pub fn iceberg::formats::avro::AvroFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::avro::AvroFormatModel::read_builder(&self) -> Self::ReadBuilder
+impl iceberg::formats::FormatModel for iceberg::formats::parquet::ParquetFormatModel
+pub type iceberg::formats::parquet::ParquetFormatModel::AppenderBuilder = iceberg::formats::parquet::ParquetAppenderBuilder
+pub type iceberg::formats::parquet::ParquetFormatModel::Data = arrow_array::record_batch::RecordBatch
+pub type iceberg::formats::parquet::ParquetFormatModel::ReadBuilder = iceberg::formats::parquet::ParquetReadBuilder
+pub type iceberg::formats::parquet::ParquetFormatModel::Schema = alloc::sync::Arc<arrow_schema::schema::Schema>
+pub fn iceberg::formats::parquet::ParquetFormatModel::appender_builder(&self) -> Self::AppenderBuilder
+pub fn iceberg::formats::parquet::ParquetFormatModel::format(&self) -> iceberg::spec::DataFileFormat
+pub fn iceberg::formats::parquet::ParquetFormatModel::read_builder(&self) -> Self::ReadBuilder
 pub trait iceberg::formats::PartitionedWriter: core::marker::Send
 pub type iceberg::formats::PartitionedWriter::Data: core::marker::Send + 'static
 pub fn iceberg::formats::PartitionedWriter::close(self) -> impl core::future::future::Future<Output = iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFile>>> + core::marker::Send
@@ -4070,7 +4184,6 @@ pub fn iceberg::writer::base_writer::position_delete_writer::PositionDeleteFileW
 impl<B: core::fmt::Debug + iceberg::writer::file_writer::FileWriterBuilder, L: core::fmt::Debug + iceberg::writer::file_writer::location_generator::LocationGenerator, F: core::fmt::Debug + iceberg::writer::file_writer::location_generator::FileNameGenerator> core::fmt::Debug for iceberg::writer::base_writer::position_delete_writer::PositionDeleteFileWriterBuilder<B, L, F>
 pub fn iceberg::writer::base_writer::position_delete_writer::PositionDeleteFileWriterBuilder<B, L, F>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn iceberg::writer::base_writer::position_delete_writer::position_delete_schema() -> iceberg::spec::SchemaRef
-pub fn iceberg::writer::base_writer::position_delete_writer::validate_position_delete_batch(batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
 pub mod iceberg::writer::file_writer
 pub mod iceberg::writer::file_writer::location_generator
 pub struct iceberg::writer::file_writer::location_generator::DefaultFileNameGenerator
@@ -4132,8 +4245,6 @@ pub fn iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder<B,
 impl<B: core::fmt::Debug + iceberg::writer::file_writer::FileWriterBuilder, L: core::fmt::Debug + iceberg::writer::file_writer::location_generator::LocationGenerator, F: core::fmt::Debug + iceberg::writer::file_writer::location_generator::FileNameGenerator> core::fmt::Debug for iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder<B, L, F>
 pub fn iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder<B, L, F>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct iceberg::writer::file_writer::ParquetWriter
-impl iceberg::writer::file_writer::ParquetWriter
-pub async fn iceberg::writer::file_writer::ParquetWriter::close_file(self) -> iceberg::Result<iceberg::spec::DataFileBuilder>
 impl iceberg::writer::CurrentFileStatus for iceberg::writer::file_writer::ParquetWriter
 pub fn iceberg::writer::file_writer::ParquetWriter::current_file_path(&self) -> alloc::string::String
 pub fn iceberg::writer::file_writer::ParquetWriter::current_row_num(&self) -> usize
@@ -4143,12 +4254,10 @@ pub async fn iceberg::writer::file_writer::ParquetWriter::close(self) -> iceberg
 pub async fn iceberg::writer::file_writer::ParquetWriter::write(&mut self, batch: &arrow_array::record_batch::RecordBatch) -> iceberg::Result<()>
 pub struct iceberg::writer::file_writer::ParquetWriterBuilder
 impl iceberg::writer::file_writer::ParquetWriterBuilder
-pub fn iceberg::writer::file_writer::ParquetWriterBuilder::build_with_key_metadata(&self, output_file: iceberg::io::OutputFile, key_metadata: core::option::Option<iceberg::encryption::StandardKeyMetadata>) -> iceberg::Result<iceberg::writer::file_writer::ParquetWriter>
 pub fn iceberg::writer::file_writer::ParquetWriterBuilder::from_table_properties(table_props: &iceberg::spec::TableProperties<'_>, schema: iceberg::spec::SchemaRef) -> iceberg::Result<Self>
 pub fn iceberg::writer::file_writer::ParquetWriterBuilder::new(props: parquet::file::properties::WriterProperties, schema: iceberg::spec::SchemaRef) -> Self
 pub fn iceberg::writer::file_writer::ParquetWriterBuilder::new_with_match_mode(props: parquet::file::properties::WriterProperties, schema: iceberg::spec::SchemaRef, match_mode: iceberg::arrow::FieldMatchMode) -> Self
 pub fn iceberg::writer::file_writer::ParquetWriterBuilder::with_encryption_manager(self, encryption_manager: alloc::sync::Arc<iceberg::encryption::EncryptionManager>) -> Self
-pub fn iceberg::writer::file_writer::ParquetWriterBuilder::with_key_value_metadata(self, metadata: alloc::vec::Vec<parquet::file::metadata::KeyValue>) -> Self
 pub fn iceberg::writer::file_writer::ParquetWriterBuilder::with_match_mode(self, match_mode: iceberg::arrow::FieldMatchMode) -> Self
 impl core::clone::Clone for iceberg::writer::file_writer::ParquetWriterBuilder
 pub fn iceberg::writer::file_writer::ParquetWriterBuilder::clone(&self) -> iceberg::writer::file_writer::ParquetWriterBuilder
