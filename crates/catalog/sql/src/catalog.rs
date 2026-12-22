@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use iceberg::encryption::kms::{KeyManagementClient, KmsClientFactory};
+use iceberg::formats::FormatModelRegistry;
 use iceberg::io::{FileIO, FileIOBuilder, StorageFactory};
 use iceberg::spec::{TableMetadata, TableMetadataBuilder};
 use iceberg::table::Table;
@@ -322,6 +323,7 @@ pub struct SqlCatalog {
     connection: AnyPool,
     fileio: FileIO,
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
     kms_client: Option<Arc<dyn KeyManagementClient>>,
     schema_version: SchemaVersion,
 }
@@ -501,6 +503,7 @@ impl SqlCatalog {
             connection: pool,
             fileio,
             runtime,
+            format_model_registry: FormatModelRegistry::new(),
             kms_client,
             schema_version,
         })
@@ -574,6 +577,10 @@ impl SqlCatalog {
 
 #[async_trait]
 impl Catalog for SqlCatalog {
+    fn format_model_registry(&self) -> &FormatModelRegistry {
+        &self.format_model_registry
+    }
+
     async fn list_namespaces(
         &self,
         parent: Option<&NamespaceIdent>,
@@ -1000,7 +1007,8 @@ impl Catalog for SqlCatalog {
             .identifier(identifier.clone())
             .metadata_location(tbl_metadata_location)
             .metadata(metadata)
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -1079,7 +1087,8 @@ impl Catalog for SqlCatalog {
             .metadata_location(tbl_metadata_location_str)
             .identifier(tbl_ident)
             .metadata(tbl_metadata)
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }
@@ -1162,7 +1171,8 @@ impl Catalog for SqlCatalog {
             .metadata_location(metadata_location)
             .metadata(metadata)
             .file_io(self.fileio.clone())
-            .runtime(self.runtime.clone());
+            .runtime(self.runtime.clone())
+            .format_model_registry(self.format_model_registry.clone());
         if let Some(kms_client) = self.kms_client.clone() {
             builder = builder.kms_client(kms_client);
         }

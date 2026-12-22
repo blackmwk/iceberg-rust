@@ -40,7 +40,7 @@ const DV_MIN_BLOB_BYTES: usize = DV_LENGTH_PREFIX_BYTES + DV_MAGIC_BYTES + DV_CR
 
 /// The deleted row positions of one data file: a set of 64-bit positions,
 /// kept as a [`RoaringTreemap`].
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DeleteVector {
     inner: RoaringTreemap,
 }
@@ -90,6 +90,11 @@ impl DeleteVector {
     /// Whether no position is deleted.
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
+    }
+
+    /// Returns whether the file-relative row position is deleted.
+    pub fn contains(&self, pos: u64) -> bool {
+        self.inner.contains(pos)
     }
 
     /// Returns the deleted positions as ascending, non-overlapping half-open ranges.
