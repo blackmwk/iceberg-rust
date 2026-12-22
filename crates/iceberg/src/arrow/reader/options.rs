@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
@@ -71,7 +73,104 @@ impl Default for ArrowReaderOptions {
     }
 }
 
+const ROW_GROUP_FILTERING_ENABLED: &str = "iceberg.parquet.row-group-filtering-enabled";
+const ROW_SELECTION_ENABLED: &str = "iceberg.parquet.row-selection-enabled";
+const BLOOM_FILTER_ENABLED: &str = "iceberg.parquet.bloom-filter-enabled";
+const METADATA_SIZE_HINT: &str = "iceberg.parquet.metadata-size-hint";
+const RANGE_COALESCE_BYTES: &str = "iceberg.parquet.range-coalesce-bytes";
+const RANGE_FETCH_CONCURRENCY: &str = "iceberg.parquet.range-fetch-concurrency";
+const PRELOAD_COLUMN_INDEX: &str = "iceberg.parquet.preload-column-index";
+const PRELOAD_OFFSET_INDEX: &str = "iceberg.parquet.preload-offset-index";
+
 impl ArrowReaderOptions {
+    pub(super) fn parquet_properties(&self) -> HashMap<String, String> {
+        let io = &self.parquet_options;
+        HashMap::from([
+            (
+                ROW_GROUP_FILTERING_ENABLED.to_string(),
+                self.row_group_filtering_enabled.to_string(),
+            ),
+            (
+                ROW_SELECTION_ENABLED.to_string(),
+                self.row_selection_enabled.to_string(),
+            ),
+            (
+                BLOOM_FILTER_ENABLED.to_string(),
+                self.bloom_filter_enabled.to_string(),
+            ),
+            (
+                METADATA_SIZE_HINT.to_string(),
+                io.metadata_size_hint.to_string(),
+            ),
+            (
+                RANGE_COALESCE_BYTES.to_string(),
+                io.range_coalesce_bytes.to_string(),
+            ),
+            (
+                RANGE_FETCH_CONCURRENCY.to_string(),
+                io.range_fetch_concurrency.to_string(),
+            ),
+            (
+                PRELOAD_COLUMN_INDEX.to_string(),
+                io.preload_column_index.to_string(),
+            ),
+            (
+                PRELOAD_OFFSET_INDEX.to_string(),
+                io.preload_offset_index.to_string(),
+            ),
+        ])
+    }
+
+    /// Resolves Parquet scan properties and the page indexes needed by this file.
+    pub fn for_parquet_read<S>(
+        context: &crate::formats::ReaderBuilderContext<S>,
+    ) -> crate::Result<Self> {
+        fn property<T: std::str::FromStr>(
+            properties: &HashMap<String, String>,
+            name: &str,
+            default: T,
+        ) -> crate::Result<T> {
+            let Some(value) = properties.get(name) else {
+                return Ok(default);
+            };
+            value
+                .parse()
+                .map_err(|_| crate::error::invalid_data!("Invalid value for {name}: {value}"))
+        }
+
+        let props = &context.properties;
+        let mut options = Self::default();
+        options.batch_size = match context.batch_size {
+            Some(size) => Some(size),
+            None => props
+                .get("read.parquet.vectorization.batch-size")
+                .map(|s| {
+                    s.parse()
+                        .map_err(|_| crate::error::invalid_data!("Invalid Parquet batch size: {s}"))
+                })
+                .transpose()?,
+        };
+        options.row_group_filtering_enabled = property(
+            props,
+            ROW_GROUP_FILTERING_ENABLED,
+            options.row_group_filtering_enabled,
+        )?;
+        options.row_selection_enabled =
+            property(props, ROW_SELECTION_ENABLED, options.row_selection_enabled)?;
+        options.bloom_filter_enabled =
+            property(props, BLOOM_FILTER_ENABLED, options.bloom_filter_enabled)?;
+        let io = &mut options.parquet_options;
+        io.metadata_size_hint = property(props, METADATA_SIZE_HINT, io.metadata_size_hint)?;
+        io.range_coalesce_bytes = property(props, RANGE_COALESCE_BYTES, io.range_coalesce_bytes)?;
+        io.range_fetch_concurrency =
+            property(props, RANGE_FETCH_CONCURRENCY, io.range_fetch_concurrency)?;
+        io.preload_column_index = property(props, PRELOAD_COLUMN_INDEX, io.preload_column_index)?;
+        io.preload_offset_index = property(props, PRELOAD_OFFSET_INDEX, io.preload_offset_index)?;
+        io.preload_page_index = (options.row_selection_enabled && context.filter.is_some())
+            || context.position_deletes.is_some();
+        Ok(options)
+    }
+
     /// Supplies a fallback limit without replacing an explicit reader limit.
     pub(super) fn with_data_file_concurrency_limit_if_unset(mut self, limit: usize) -> Self {
         self.data_file_concurrency_limit.get_or_insert(limit);
@@ -236,6 +335,42 @@ mod tests {
             .with_row_selection_enabled(true)
             .build();
         assert_eq!(options, expected);
+    }
+
+    #[test]
+    fn registered_parquet_properties_round_trip() {
+        let options = ArrowReaderOptions::builder()
+            .with_row_group_filtering_enabled(false)
+            .with_row_selection_enabled(true)
+            .with_bloom_filter_enabled(true)
+            .with_parquet_options(
+                ParquetReadOptions::builder()
+                    .with_metadata_size_hint(4096)
+                    .with_range_coalesce_bytes(2048)
+                    .with_range_fetch_concurrency(2)
+                    .with_preload_column_index(false)
+                    .with_preload_offset_index(false)
+                    .build(),
+            )
+            .build();
+        let file = crate::io::FileIO::new_with_memory()
+            .new_input("memory:///test.parquet")
+            .unwrap();
+        let mut context = crate::formats::ReaderBuilderContext::<()>::new(file);
+        context.properties = options.parquet_properties();
+        assert_eq!(
+            ArrowReaderOptions::for_parquet_read(&context).unwrap(),
+            options
+        );
+        context
+            .properties
+            .insert(METADATA_SIZE_HINT.to_string(), "invalid".into());
+        assert_eq!(
+            ArrowReaderOptions::for_parquet_read(&context)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::DataInvalid
+        );
     }
 
     #[test]

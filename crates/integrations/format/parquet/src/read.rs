@@ -20,9 +20,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use arrow_schema::{Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use futures::StreamExt;
-use iceberg::arrow::{
-    ArrowBatchReader, ArrowReader, ArrowReaderOptions, ParquetReadOptions, RecordBatchTransformer,
-};
+use iceberg::arrow::{ArrowBatchReader, ArrowReader, ArrowReaderOptions, RecordBatchTransformer};
 use iceberg::formats::{FileReaderBuilder, ReaderBuilderContext};
 use iceberg::metadata_columns::{
     RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER, RESERVED_FIELD_ID_POS,
@@ -40,48 +38,22 @@ impl FileReaderBuilder for ParquetReadBuilder {
     type Reader = ArrowBatchReader;
 
     async fn build(&self, context: ReaderBuilderContext<Self::Schema>) -> Result<Self::Reader> {
-        let ReaderBuilderContext {
-            input_file,
-            file_size_in_bytes,
-            projected_schema,
-            properties,
-            id_to_constant,
-            filter,
-            key_metadata,
-            batch_size,
-            split,
-            name_mapping,
-            engine_projection,
-            ..
-        } = context;
-        let file_size_in_bytes = match file_size_in_bytes {
+        let input_file = &context.input_file;
+        let projected_schema = &context.projected_schema;
+        let file_size_in_bytes = match context.file_size_in_bytes {
             Some(size) => size,
             None => input_file.metadata().await?.size,
         };
         let file_read = input_file.reader().await?;
-
-        let row_group_filtering_enabled = properties
-            .get("iceberg.parquet.row-group-filtering-enabled")
-            .and_then(|v| v.parse::<bool>().ok())
-            .unwrap_or(true);
-        let row_selection_enabled = properties
-            .get("iceberg.parquet.row-selection-enabled")
-            .and_then(|v| v.parse::<bool>().ok())
-            .unwrap_or(false);
-        let batch_size = batch_size.or_else(|| {
-            properties
-                .get("read.parquet.vectorization.batch-size")
-                .and_then(|v| v.parse::<usize>().ok())
-        });
-
-        let parquet_read_options = ParquetReadOptions::builder()
-            .with_preload_page_index(row_selection_enabled && filter.is_some())
-            .build();
+        let options = ArrowReaderOptions::for_parquet_read(&context)?;
         let (file_reader, metadata) = ArrowReader::build_parquet_reader(
             file_read,
             file_size_in_bytes,
-            parquet_read_options,
-            key_metadata.as_ref().map(|metadata| metadata.as_bytes()),
+            options.parquet_options().clone(),
+            context
+                .key_metadata
+                .as_ref()
+                .map(|metadata| metadata.as_bytes()),
         )
         .await?;
 
@@ -97,12 +69,12 @@ impl FileReaderBuilder for ParquetReadBuilder {
         let (metadata, positional) = ArrowReader::prepare_parquet_metadata(
             metadata,
             projected_schema.as_deref(),
-            name_mapping.as_deref(),
+            context.name_mapping.as_deref(),
             install_row_number,
         )?;
         let mut builder = ParquetRecordBatchStreamBuilder::new_with_metadata(file_reader, metadata);
 
-        if let Some(schema) = &projected_schema {
+        if let Some(schema) = projected_schema {
             let mut mask = if data_field_ids.is_empty() {
                 ProjectionMask::none(builder.parquet_schema().num_columns())
             } else {
@@ -127,33 +99,9 @@ impl FileReaderBuilder for ParquetReadBuilder {
             }
             builder = builder.with_projection(mask);
         }
-        if let Some(size) = batch_size {
+        if let Some(size) = options.batch_size() {
             builder = builder.with_batch_size(size);
         }
-        let selected_row_groups = split
-            .map(|range| ArrowReader::filter_row_groups_by_byte_range(builder.metadata(), range))
-            .transpose()?;
-        if let (Some(predicate), Some(schema)) = (filter, &projected_schema) {
-            let options = ArrowReaderOptions::builder()
-                .with_row_group_filtering_enabled(row_group_filtering_enabled)
-                .with_row_selection_enabled(row_selection_enabled)
-                .build();
-            builder = ArrowReader::apply_parquet_predicate(
-                builder,
-                predicate,
-                schema,
-                &id_to_constant,
-                positional,
-                selected_row_groups,
-                &options,
-            )?;
-        } else if let Some(groups) = selected_row_groups {
-            builder = builder.with_row_groups(groups);
-        }
-
-        let transformer = projected_schema
-            .map(|schema| RecordBatchTransformer::for_projection(schema, &id_to_constant))
-            .transpose()?;
         // A physical leaf mask omits the virtual row number from the stream schema,
         // but the decoder still emits it. An unrestricted projection already includes it.
         let row_number = builder
@@ -162,7 +110,13 @@ impl FileReaderBuilder for ParquetReadBuilder {
             .last()
             .filter(|_| install_row_number)
             .cloned();
-        let stream = builder.build()?;
+        let stream = ArrowReader::apply_parquet_filters(builder, &context, positional, &options)
+            .await?
+            .build()?;
+        let transformer = context
+            .projected_schema
+            .map(|schema| RecordBatchTransformer::for_projection(schema, &context.id_to_constant))
+            .transpose()?;
         let mut source_schema = stream.schema().clone();
         if let Some(field) = row_number
             && source_schema.fields().last() != Some(&field)
@@ -175,7 +129,7 @@ impl FileReaderBuilder for ParquetReadBuilder {
             source_schema,
             stream.map(|batch| batch.map_err(Error::from)),
             transformer,
-            engine_projection,
+            context.engine_projection,
         )
     }
 }

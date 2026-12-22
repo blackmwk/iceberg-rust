@@ -26,6 +26,8 @@ use futures::{Future, Stream};
 
 use super::model::DynFormatModelRef;
 use crate::Result;
+pub use crate::arrow::caching_delete_file_loader::EqDeleteSet as EqualityDeleteSet;
+use crate::delete_vector::DeleteVector;
 use crate::encryption::SensitiveBytes;
 use crate::expr::BoundPredicate;
 use crate::io::InputFile;
@@ -65,6 +67,10 @@ pub struct ReaderBuilderContext<S> {
     pub case_sensitive: bool,
     /// Best-effort pushdown predicate. Callers apply residuals for exact filtering.
     pub filter: Option<BoundPredicate>,
+    /// Positions to exclude, relative to the start of the file even for a split.
+    pub position_deletes: Option<Arc<DeleteVector>>,
+    /// Exclude a row if its key matches any set. Each set has its own equality fields.
+    pub equality_deletes: Vec<Arc<EqualityDeleteSet>>,
     /// Format-specific reader properties.
     pub properties: HashMap<String, String>,
     /// Target number of records per batch.
@@ -88,6 +94,8 @@ impl<S> ReaderBuilderContext<S> {
             engine_projection: None,
             case_sensitive: true,
             filter: None,
+            position_deletes: None,
+            equality_deletes: Vec::new(),
             properties: HashMap::new(),
             batch_size: None,
             id_to_constant: HashMap::new(),
@@ -107,6 +115,10 @@ pub trait FileReaderBuilder: Send + Sync + 'static {
     type Reader: FileReader<Data = Self::Data, Schema = Self::Schema>;
 
     /// Opens the input file using the supplied options.
+    ///
+    /// The reader must exclude all supplied position and equality deletes before
+    /// returning rows, preserving original row positions. Return
+    /// [`crate::ErrorKind::FeatureUnsupported`] if this cannot be guaranteed.
     fn build(
         &self,
         context: ReaderBuilderContext<Self::Schema>,

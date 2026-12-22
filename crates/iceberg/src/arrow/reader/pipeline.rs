@@ -24,15 +24,14 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
-use arrow_array::BooleanArray;
-use arrow_array::cast::AsArray;
-use arrow_buffer::BooleanBuffer;
 use arrow_schema::{DataType, Field, SchemaRef as ArrowSchemaRef};
 use arrow_select::filter::filter_record_batch;
 use futures::{StreamExt, TryStreamExt};
-use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
+use parquet::arrow::arrow_reader::{
+    ArrowPredicate, ArrowReaderMetadata, ArrowReaderOptions, RowFilter,
+};
 use parquet::arrow::{
     PARQUET_FIELD_ID_META_KEY, ParquetRecordBatchStreamBuilder, ProjectionMask, RowNumber,
 };
@@ -49,7 +48,7 @@ use crate::arrow::caching_delete_file_loader::CachingDeleteFileLoader;
 use crate::arrow::format::{ArrowFormatModelRef, scan_format_model};
 use crate::arrow::int96::coerce_int96_timestamps;
 use crate::arrow::record_batch_transformer::{RecordBatchTransformerBuilder, constants_map};
-use crate::arrow::scan_metrics::{CountingFileRead, ScanMetrics, ScanResult};
+use crate::arrow::scan_metrics::{ScanMetrics, ScanResult};
 use crate::encryption::StandardKeyMetadata;
 use crate::error::{Result, invalid_data};
 use crate::expr::BoundPredicate;
@@ -80,15 +79,11 @@ impl ArrowReader {
         let scan_metrics = ScanMetrics::new();
 
         let task_reader = FileScanTaskReader {
-            batch_size: self.options.batch_size(),
+            options: self.options,
             file_io: self.file_io,
             delete_file_loader: self
                 .delete_file_loader
                 .with_scan_metrics(scan_metrics.clone()),
-            row_group_filtering_enabled: self.options.row_group_filtering_enabled(),
-            row_selection_enabled: self.options.row_selection_enabled(),
-            bloom_filter_enabled: self.options.bloom_filter_enabled(),
-            parquet_read_options: self.options.parquet_options().clone(),
             scan_metrics: scan_metrics.clone(),
             runtime: self.runtime,
             format_model_registry: self.format_model_registry,
@@ -139,13 +134,9 @@ const PRUNABLE_METADATA_FIELDS: &[i32] = &[
 /// [`ArrowReader::read`] call and cloned per task.
 #[derive(Clone)]
 struct FileScanTaskReader {
-    batch_size: Option<usize>,
+    options: super::ArrowReaderOptions,
     file_io: FileIO,
     delete_file_loader: CachingDeleteFileLoader,
-    row_group_filtering_enabled: bool,
-    row_selection_enabled: bool,
-    bloom_filter_enabled: bool,
-    parquet_read_options: ParquetReadOptions,
     scan_metrics: ScanMetrics,
     runtime: Runtime,
     format_model_registry: FormatModelRegistry,
@@ -182,7 +173,8 @@ impl FileScanTaskReader {
             return self.process_with_format_model(task, model).await;
         }
 
-        let should_load_page_index = (self.row_selection_enabled && task.predicate().is_some())
+        let should_load_page_index = (self.options.row_selection_enabled()
+            && task.predicate().is_some())
             || !task.deletes().is_empty();
 
         let delete_filter_rx = self
@@ -199,7 +191,8 @@ impl FileScanTaskReader {
         let bytes_read = Arc::clone(self.scan_metrics.bytes_read_counter());
         let key_metadata = task.key_metadata().map(|km| km.to_vec());
         let parquet_read_options = self
-            .parquet_read_options
+            .options
+            .parquet_options()
             .clone()
             .with_preload_page_index(should_load_page_index);
         let opening = self
@@ -443,41 +436,29 @@ impl FileScanTaskReader {
 
         let mut record_batch_transformer = record_batch_transformer_builder.build();
 
-        if let Some(batch_size) = self.batch_size {
+        if let Some(batch_size) = self.options.batch_size() {
             record_batch_stream_builder = record_batch_stream_builder.with_batch_size(batch_size);
         }
 
         let delete_filter = delete_filter_rx.await.unwrap()?;
-        let delete_predicate = delete_filter.build_equality_delete_predicate(&task).await?;
+        let eq_delete_sets = delete_filter.build_equality_delete_sets(&task).await?;
 
-        // In addition to the optional predicate supplied in the `FileScanTask`,
-        // we also have an optional predicate resulting from equality delete files.
-        // If both are present, we logical-AND them together to form a single filter
-        // predicate that we can pass to the `RecordBatchStreamBuilder`.
-        let final_predicate = match (task.predicate(), delete_predicate) {
-            (None, None) => None,
-            (Some(predicate), None) => Some(predicate.clone()),
-            (None, Some(ref predicate)) => Some(predicate.clone()),
-            (Some(filter_predicate), Some(delete_predicate)) => {
-                Some(filter_predicate.clone().and(delete_predicate))
-            }
-        };
+        // Equality deletes are applied as a row-filter predicate based on a hash-set (see below),
+        // so the scan-predicate carries only the optional predicate
+        let final_predicate = task.predicate().cloned();
 
-        // There are three possible sources for potential lists of selected RowGroup indices,
+        // There are two possible sources for potential lists of selected RowGroup indices,
         // and two for `RowSelection`s.
-        // Selected RowGroup index lists can come from three sources:
+        // Selected RowGroup index lists can come from two sources:
         //   * When task.start and task.length specify a byte range (file splitting);
-        //   * When there are equality delete files that are applicable;
         //   * When there is a scan predicate and row_group_filtering_enabled = true.
         // `RowSelection`s can be created in either or both of the following cases:
         //   * When there are positional delete files that are applicable;
-        //   * When there is a scan predicate and row_selection_enabled = true
-        // Note that row group filtering from predicates only happens when
-        // there is a scan predicate AND row_group_filtering_enabled = true,
-        // but we perform row selection filtering if there are applicable
-        // equality delete files OR (there is a scan predicate AND row_selection_enabled),
-        // since the only implemented method of applying positional deletes is
-        // by using a `RowSelection`.
+        //   * When there is a scan predicate and row_selection_enabled = true.
+        // Equality deletes appear in neither list: they are applied as `RowFilter`
+        // predicates during decoding (see `build_equality_delete_predicates`), so they
+        // never contribute row-group indices or a `RowSelection`. Positional deletes
+        // still do, since a `RowSelection` remains the only way they are applied.
         let mut selected_row_group_indices = task_byte_range(&task)
             .map(|range| {
                 ArrowReader::filter_row_groups_by_byte_range(
@@ -487,6 +468,8 @@ impl FileScanTaskReader {
             })
             .transpose()?;
         let mut row_selection = None;
+
+        let mut row_filter_predicates: Vec<Box<dyn ArrowPredicate>> = Vec::new();
 
         if let Some(predicate) = final_predicate {
             // Normalize NOT out of the predicate once for every consumer below. The
@@ -514,16 +497,15 @@ impl FileScanTaskReader {
                 task.partition(),
             )?;
 
-            let row_filter = ArrowReader::get_row_filter(
+            row_filter_predicates.push(ArrowReader::build_scan_predicate(
                 &predicate,
                 record_batch_stream_builder.parquet_schema(),
                 &iceberg_field_ids,
                 &field_id_map,
                 task.schema(),
-            )?;
-            record_batch_stream_builder = record_batch_stream_builder.with_row_filter(row_filter);
+            )?);
 
-            if self.row_group_filtering_enabled {
+            if self.options.row_group_filtering_enabled() {
                 let candidates = candidate_row_groups(
                     selected_row_group_indices.as_deref(),
                     record_batch_stream_builder.metadata().num_row_groups(),
@@ -538,7 +520,7 @@ impl FileScanTaskReader {
                 )?);
             }
 
-            if self.bloom_filter_enabled {
+            if self.options.bloom_filter_enabled() {
                 let candidates = candidate_row_groups(
                     selected_row_group_indices.as_deref(),
                     record_batch_stream_builder.metadata().num_row_groups(),
@@ -553,7 +535,7 @@ impl FileScanTaskReader {
                     .runtime
                     .io()
                     .spawn(async move {
-                        let filtered = Self::filter_row_groups_by_bloom_filter(
+                        let filtered = ArrowReader::filter_row_groups_by_bloom_filter(
                             &bloom_predicate,
                             &mut builder,
                             &bloom_candidates,
@@ -572,7 +554,7 @@ impl FileScanTaskReader {
                 }
             }
 
-            if self.row_selection_enabled {
+            if self.options.row_selection_enabled() {
                 row_selection = ArrowReader::get_row_selection_for_filter_predicate(
                     &predicate,
                     record_batch_stream_builder.metadata(),
@@ -583,18 +565,37 @@ impl FileScanTaskReader {
             }
         }
 
+        if !eq_delete_sets.is_empty() {
+            row_filter_predicates.extend(ArrowReader::build_equality_delete_predicates(
+                &eq_delete_sets,
+                record_batch_stream_builder.parquet_schema(),
+                record_batch_stream_builder.schema(),
+                use_position_fallback,
+                task.schema(),
+                |ids| {
+                    super::row_filter::missing_field_values(
+                        ids,
+                        task.schema(),
+                        task.partition_spec().map(Arc::as_ref),
+                        task.partition(),
+                    )
+                },
+            )?);
+        }
+
+        if !row_filter_predicates.is_empty() {
+            record_batch_stream_builder =
+                record_batch_stream_builder.with_row_filter(RowFilter::new(row_filter_predicates));
+        }
+
         let positional_delete_indexes = delete_filter.get_delete_vector(&task);
 
         if let Some(positional_delete_indexes) = positional_delete_indexes {
-            let delete_row_selection = {
-                let positional_delete_indexes = positional_delete_indexes.lock().unwrap();
-
-                ArrowReader::build_deletes_row_selection(
-                    record_batch_stream_builder.metadata().row_groups(),
-                    &selected_row_group_indices,
-                    &positional_delete_indexes,
-                )
-            }?;
+            let delete_row_selection = ArrowReader::build_deletes_row_selection(
+                record_batch_stream_builder.metadata().row_groups(),
+                &selected_row_group_indices,
+                &positional_delete_indexes,
+            )?;
 
             // merge the row selection from the delete files with the row selection
             // from the filter predicate, if there is one from the filter predicate
@@ -633,80 +634,6 @@ impl FileScanTaskReader {
         Ok(Box::pin(record_batch_stream) as ArrowRecordBatchStream)
     }
 
-    /// Applies all task-specific schema and virtual-column options, rebuilding the
-    /// Arrow reader metadata at most once.
-    /// Reads bloom filters for relevant columns and evaluates the predicate
-    /// against them to filter out row groups that definitely don't match.
-    async fn filter_row_groups_by_bloom_filter(
-        predicate: &BoundPredicate,
-        builder: &mut ParquetRecordBatchStreamBuilder<ArrowFileReader>,
-        candidate_row_groups: &[usize],
-        field_id_map: &HashMap<i32, usize>,
-    ) -> Result<Vec<usize>> {
-        // Only collect field IDs from eq/in predicates — the only types
-        // bloom filters can help with. Skip columns not in the parquet schema.
-        let bloom_filter_field_ids: Vec<i32> = collect_bloom_filter_field_ids(predicate)?
-            .into_iter()
-            .filter(|id| field_id_map.contains_key(id))
-            .collect();
-
-        if bloom_filter_field_ids.is_empty() {
-            return Ok(candidate_row_groups.to_vec());
-        }
-
-        let mut result = Vec::with_capacity(candidate_row_groups.len());
-
-        for &rg_idx in candidate_row_groups {
-            let mut bloom_filters: HashMap<i32, ColumnBloomFilter> = HashMap::new();
-
-            for &field_id in &bloom_filter_field_ids {
-                let col_idx = field_id_map[&field_id];
-                let col_meta = builder.metadata().row_group(rg_idx).column(col_idx);
-
-                // Only attempt to load if this column chunk actually has a bloom filter
-                if col_meta.bloom_filter_offset().is_none() {
-                    continue;
-                }
-
-                let physical_type = col_meta.column_type();
-                let type_length = col_meta.column_descr().type_length();
-
-                match builder
-                    .get_row_group_column_bloom_filter(rg_idx, col_idx)
-                    .await
-                {
-                    Ok(Some(sbbf)) => {
-                        bloom_filters.insert(
-                            field_id,
-                            ColumnBloomFilter::new(sbbf, physical_type, type_length),
-                        );
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        // Left absent from the map, so the evaluator treats the column
-                        // as might-match and the row group survives.
-                        tracing::debug!(
-                            "Bloom filter for field {field_id} in row group {rg_idx} could not be read: {e}"
-                        );
-                    }
-                }
-            }
-
-            match BloomFilterEvaluator::eval(predicate, &bloom_filters) {
-                Ok(true) => result.push(rg_idx),
-                Ok(false) => { /* Row group pruned by bloom filter */ }
-                Err(e) => {
-                    tracing::debug!(
-                        "Bloom filter evaluation failed for row group {rg_idx}, including it: {e}"
-                    );
-                    result.push(rg_idx);
-                }
-            }
-        }
-
-        Ok(result)
-    }
-
     async fn process_with_format_model(
         self,
         task: FileScanTask,
@@ -717,26 +644,15 @@ impl FileScanTaskReader {
             .load_deletes(task.deletes(), task.schema_ref());
 
         let delete_filter = delete_filter_rx.await.unwrap()?;
-        let delete_predicate = delete_filter.build_equality_delete_predicate(&task).await?;
-        let final_predicate = match (task.predicate(), delete_predicate) {
-            (None, None) => None,
-            (Some(predicate), None) => Some(predicate.clone()),
-            (None, Some(predicate)) => Some(predicate),
-            (Some(filter_predicate), Some(delete_predicate)) => {
-                Some(filter_predicate.clone().and(delete_predicate))
-            }
-        }
-        .map(|p| p.rewrite_not());
-
-        let positional_delete_indexes = delete_filter.get_delete_vector(&task);
+        let equality_deletes = delete_filter.build_equality_delete_sets(&task).await?;
+        let position_deletes = delete_filter.get_delete_vector(&task);
+        let final_predicate = task.predicate().cloned().map(|p| p.rewrite_not());
         let project_pos = task.project_field_ids().contains(&RESERVED_FIELD_ID_POS);
         let project_row_id = task.project_field_ids().contains(&RESERVED_FIELD_ID_ROW_ID);
         let project_last_updated_seq = task
             .project_field_ids()
             .contains(&RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER);
-        let need_pos = project_pos
-            || positional_delete_indexes.is_some()
-            || (project_row_id && task.first_row_id().is_some());
+        let need_pos = project_pos || (project_row_id && task.first_row_id().is_some());
 
         let mut needed_data_ids: HashSet<i32> = task
             .project_field_ids()
@@ -744,15 +660,20 @@ impl FileScanTaskReader {
             .copied()
             .filter(|id| !is_metadata_field(*id))
             .collect();
+        let mut extra_ids = HashSet::new();
         if let Some(ref pred) = final_predicate {
-            for id in collect_predicate_field_ids(pred)? {
-                let root_id = task
-                    .schema()
-                    .accessor_by_field_id(id)
-                    .map(|acc| task.schema().as_struct().fields()[acc.position()].id)
-                    .unwrap_or(id);
-                needed_data_ids.insert(root_id);
-            }
+            extra_ids.extend(collect_predicate_field_ids(pred)?);
+        }
+        for set in &equality_deletes {
+            extra_ids.extend(set.fields.iter().map(|(_, id, _)| *id));
+        }
+        for id in extra_ids {
+            let root_id = task
+                .schema()
+                .accessor_by_field_id(id)
+                .map(|acc| task.schema().as_struct().fields()[acc.position()].id)
+                .unwrap_or(id);
+            needed_data_ids.insert(root_id);
         }
 
         let mut read_fields: Vec<_> = task
@@ -783,32 +704,25 @@ impl FileScanTaskReader {
                 .build()?,
         );
 
-        self.scan_metrics
-            .bytes_read_counter()
-            .fetch_add(task.file_size_in_bytes(), Ordering::Relaxed);
-
-        let mut context = ReaderBuilderContext::new(self.file_io.new_input(task.data_file_path())?);
+        let input = self
+            .file_io
+            .new_input(task.data_file_path())?
+            .with_read_counter(Arc::clone(self.scan_metrics.bytes_read_counter()));
+        let mut context = ReaderBuilderContext::new(input);
+        context.position_deletes = position_deletes;
+        context.equality_deletes = equality_deletes;
         context.file_size_in_bytes = Some(task.file_size_in_bytes());
         context.split = task_byte_range(&task);
+        if task.data_file_format() == DataFileFormat::Parquet {
+            context.properties = self.options.parquet_properties();
+        }
         let mut read_builder = ReadBuilder::new(model, context)
             .project(read_schema)
             .case_sensitive(task.case_sensitive());
-
-        if task.data_file_format() == DataFileFormat::Parquet {
-            read_builder = read_builder
-                .set(
-                    "iceberg.parquet.row-group-filtering-enabled",
-                    self.row_group_filtering_enabled.to_string(),
-                )
-                .set(
-                    "iceberg.parquet.row-selection-enabled",
-                    self.row_selection_enabled.to_string(),
-                );
-        }
         if let Some(ref pred) = final_predicate {
             read_builder = read_builder.filter(pred.clone());
         }
-        if let Some(bs) = self.batch_size {
+        if let Some(bs) = self.options.batch_size() {
             read_builder = read_builder.batch_size(bs);
         }
         if let Some(nm) = task.name_mapping() {
@@ -899,50 +813,16 @@ impl FileScanTaskReader {
 
         let mut record_batch_transformer = transformer_builder.build();
         let first_row_id = task.first_row_id();
-        let raw_stream = read_builder.build().await?;
+        let raw_stream = self
+            .runtime
+            .io()
+            .spawn(read_builder.build())
+            .abort_on_drop()
+            .await??;
         let mut pred_eval: Option<(ArrowSchemaRef, Box<PredicateResult>)> = None;
 
         let stream = raw_stream.map(move |batch_res| {
             let mut batch = batch_res?;
-
-            if let Some(ref dv_mutex) = positional_delete_indexes
-                && batch.num_rows() > 0
-            {
-                let pos_idx = batch
-                    .schema_ref()
-                    .fields()
-                    .iter()
-                    .position(|f| {
-                        f.metadata()
-                            .get(PARQUET_FIELD_ID_META_KEY)
-                            .and_then(|v| v.parse::<i32>().ok())
-                            == Some(RESERVED_FIELD_ID_POS)
-                    })
-                    .ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::Unexpected,
-                            "Missing _pos column required for positional delete filtering",
-                        )
-                    })?;
-                let pos_arr = batch
-                    .column(pos_idx)
-                    .as_primitive_opt::<arrow_array::types::Int64Type>()
-                    .ok_or_else(|| {
-                        Error::new(ErrorKind::Unexpected, "_pos column must be Int64")
-                    })?;
-                let dv = dv_mutex.lock().unwrap();
-                let keep = BooleanArray::new(
-                    BooleanBuffer::from_iter(
-                        pos_arr
-                            .values()
-                            .iter()
-                            .map(|&p| p < 0 || !dv.contains(p as u64)),
-                    ),
-                    None,
-                );
-                drop(dv);
-                batch = filter_record_batch(&batch, &keep)?;
-            }
 
             if let Some(ref pred) = final_predicate
                 && batch.num_rows() > 0
@@ -990,6 +870,78 @@ impl FileScanTaskReader {
 }
 
 impl ArrowReader {
+    /// Reads bloom filters for relevant columns and evaluates the predicate
+    /// against them to filter out row groups that definitely don't match.
+    pub(super) async fn filter_row_groups_by_bloom_filter(
+        predicate: &BoundPredicate,
+        builder: &mut ParquetRecordBatchStreamBuilder<ArrowFileReader>,
+        candidate_row_groups: &[usize],
+        field_id_map: &HashMap<i32, usize>,
+    ) -> Result<Vec<usize>> {
+        // Only collect field IDs from eq/in predicates — the only types
+        // bloom filters can help with. Skip columns not in the parquet schema.
+        let bloom_filter_field_ids: Vec<i32> = collect_bloom_filter_field_ids(predicate)?
+            .into_iter()
+            .filter(|id| field_id_map.contains_key(id))
+            .collect();
+
+        if bloom_filter_field_ids.is_empty() {
+            return Ok(candidate_row_groups.to_vec());
+        }
+
+        let mut result = Vec::with_capacity(candidate_row_groups.len());
+
+        for &rg_idx in candidate_row_groups {
+            let mut bloom_filters: HashMap<i32, ColumnBloomFilter> = HashMap::new();
+
+            for &field_id in &bloom_filter_field_ids {
+                let col_idx = field_id_map[&field_id];
+                let col_meta = builder.metadata().row_group(rg_idx).column(col_idx);
+
+                // Only attempt to load if this column chunk actually has a bloom filter
+                if col_meta.bloom_filter_offset().is_none() {
+                    continue;
+                }
+
+                let physical_type = col_meta.column_type();
+                let type_length = col_meta.column_descr().type_length();
+
+                match builder
+                    .get_row_group_column_bloom_filter(rg_idx, col_idx)
+                    .await
+                {
+                    Ok(Some(sbbf)) => {
+                        bloom_filters.insert(
+                            field_id,
+                            ColumnBloomFilter::new(sbbf, physical_type, type_length),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        // Left absent from the map, so the evaluator treats the column
+                        // as might-match and the row group survives.
+                        tracing::debug!(
+                            "Bloom filter for field {field_id} in row group {rg_idx} could not be read: {e}"
+                        );
+                    }
+                }
+            }
+
+            match BloomFilterEvaluator::eval(predicate, &bloom_filters) {
+                Ok(true) => result.push(rg_idx),
+                Ok(false) => { /* Row group pruned by bloom filter */ }
+                Err(e) => {
+                    tracing::debug!(
+                        "Bloom filter evaluation failed for row group {rg_idx}, including it: {e}"
+                    );
+                    result.push(rg_idx);
+                }
+            }
+        }
+
+        Ok(result)
+    }
+
     /// Resolves Iceberg field IDs and timestamp types and optionally adds the row position column.
     /// The returned flag selects positional projection for files without IDs or a name mapping.
     pub fn prepare_parquet_metadata(
@@ -1045,8 +997,7 @@ impl ArrowReader {
         Ok((configured, positional))
     }
 
-    /// Opens a Parquet file and loads its metadata, wrapping the reader with
-    /// [`CountingFileRead`] so all I/O is accumulated into `bytes_read`.
+    /// Opens a Parquet file and includes its reads in the scan metrics.
     pub(crate) async fn open_parquet_file(
         data_file_path: &str,
         file_io: &FileIO,
@@ -1055,11 +1006,11 @@ impl ArrowReader {
         bytes_read: &Arc<AtomicU64>,
         key_metadata: Option<&[u8]>,
     ) -> Result<(ArrowFileReader, ArrowReaderMetadata)> {
-        let parquet_file = file_io.new_input(data_file_path)?;
-        let counting_reader =
-            CountingFileRead::new(parquet_file.reader().await?, Arc::clone(bytes_read));
+        let parquet_file = file_io
+            .new_input(data_file_path)?
+            .with_read_counter(Arc::clone(bytes_read));
         Self::build_parquet_reader(
-            Box::new(counting_reader),
+            parquet_file.reader().await?,
             file_size_in_bytes,
             parquet_read_options,
             key_metadata,

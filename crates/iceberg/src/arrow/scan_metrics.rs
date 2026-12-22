@@ -15,39 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Scan metrics and I/O counting for Parquet data file reads.
+//! Scan metrics for data and delete file reads.
 
-use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bytes::Bytes;
-
-use crate::error::Result;
-use crate::io::FileRead;
 use crate::scan::ArrowRecordBatchStream;
-
-/// Wraps a [`FileRead`] to count bytes read via a shared atomic counter.
-pub(crate) struct CountingFileRead<F: FileRead> {
-    inner: F,
-    bytes_read: Arc<AtomicU64>,
-}
-
-impl<F: FileRead> CountingFileRead<F> {
-    pub(crate) fn new(inner: F, bytes_read: Arc<AtomicU64>) -> Self {
-        Self { inner, bytes_read }
-    }
-}
-
-#[async_trait::async_trait]
-impl<F: FileRead> FileRead for CountingFileRead<F> {
-    async fn read(&self, range: Range<u64>) -> Result<Bytes> {
-        debug_assert!(range.end >= range.start);
-        self.bytes_read
-            .fetch_add(range.end - range.start, Ordering::Relaxed);
-        self.inner.read(range).await
-    }
-}
 
 /// Metrics collected during an Iceberg scan.
 #[derive(Clone, Debug)]

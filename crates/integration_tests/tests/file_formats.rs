@@ -1110,6 +1110,7 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
 #[tokio::test]
 async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
     #[case] format: DataFileFormat,
+    #[values(false, true)] with_deletes: bool,
 ) {
     let schema = simple_schema();
     let file_io = FileIO::new_with_memory();
@@ -1156,12 +1157,14 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
             .unwrap(),
     );
 
+    let mut positions = iceberg::delete_vector::DeleteVector::default();
+    positions.insert_positions(&[0, 7, 19, 20, 73, 99]).unwrap();
+    let positions = with_deletes.then(|| Arc::new(positions));
     let open_split = |range| {
+        let mut context = ReaderBuilderContext::new(file_io.new_input(&path).unwrap());
+        context.position_deletes = positions.clone();
         registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(
-                format,
-                ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
-            )
+            .read_builder::<RecordBatch, ArrowSchemaRef>(format, context)
             .unwrap()
             .project(read_schema.clone())
             .split(range)
@@ -1201,8 +1204,10 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
         start = end;
     }
 
-    let expected_ids: Vec<i32> = (0..100).collect();
-    let expected_pos: Vec<i64> = (0..100).collect();
+    let expected_ids: Vec<i32> = (0..100)
+        .filter(|id| positions.as_ref().is_none_or(|dv| !dv.contains(*id as u64)))
+        .collect();
+    let expected_pos: Vec<i64> = expected_ids.iter().copied().map(i64::from).collect();
     assert_eq!(collected_ids, expected_ids);
     assert_eq!(collected_pos, expected_pos);
 }
@@ -2059,6 +2064,71 @@ async fn registered_parquet_scan_preserves_row_lineage(
     Ok(())
 }
 
+#[tokio::test]
+async fn registered_parquet_uses_scan_options_and_counts_only_fetched_bytes() -> iceberg::Result<()>
+{
+    use iceberg::arrow::{ArrowReaderBuilder, ArrowReaderOptions, ParquetReadOptions};
+    use iceberg::expr::Bind;
+    use iceberg::scan::FileScanTask;
+    use parquet::file::properties::WriterProperties;
+
+    let io = FileIO::new_with_memory();
+    let path = "memory:///projection.parquet";
+    let schema = simple_schema();
+    let padding = "x".repeat(128 * 1024);
+    let batch = simple_batch(&schema, vec![1, 3], vec![Some(&padding), None]);
+    let props = WriterProperties::builder()
+        .set_bloom_filter_enabled(true)
+        .build();
+    let mut writer = ArrowWriter::try_new(Vec::new(), batch.schema(), Some(props))?;
+    writer.write(&batch)?;
+    let bytes = writer.into_inner()?;
+    let size = bytes.len() as u64;
+    io.new_output(path)?.write(bytes.into()).await?;
+    let predicate = Reference::new("id")
+        .equal_to(Datum::int(2))
+        .bind(schema.clone(), true)?;
+    let task = FileScanTask::builder()
+        .with_file_size_in_bytes(size)
+        .with_start(0)
+        .with_length(0)
+        .with_data_file_path(path.to_string())
+        .with_data_file_format(DataFileFormat::Parquet)
+        .with_schema(schema)
+        .with_project_field_ids(vec![1])
+        .with_predicate(Some(predicate))
+        .with_case_sensitive(true)
+        .build()?;
+    let options = ArrowReaderOptions::builder()
+        .with_row_group_filtering_enabled(false)
+        .with_bloom_filter_enabled(true)
+        .with_parquet_options(
+            ParquetReadOptions::builder()
+                .with_metadata_size_hint(4096)
+                .with_range_coalesce_bytes(128)
+                .with_range_fetch_concurrency(2)
+                .with_preload_column_index(false)
+                .with_preload_offset_index(false)
+                .build(),
+        )
+        .build();
+    let mut totals = Vec::new();
+    for registry in [FormatModelRegistry::new(), format_registry()] {
+        let result = ArrowReaderBuilder::new(io.clone(), iceberg::Runtime::current())
+            .with_format_model_registry(registry)
+            .with_options(options.clone())
+            .build()
+            .read(Box::pin(futures::stream::iter([Ok(task.clone())])))?;
+        let metrics = result.metrics().clone();
+        let batches: Vec<_> = result.stream().try_collect().await?;
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 0);
+        totals.push(metrics.bytes_read());
+    }
+    assert_eq!(totals[0], totals[1]);
+    assert!(totals[1] > 0 && totals[1] < size);
+    Ok(())
+}
+
 type TrackedReads = Arc<Mutex<Vec<(String, Option<u64>)>>>;
 
 #[derive(Clone, Debug, Default)]
@@ -2161,10 +2231,11 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .await
         .unwrap();
     pq_writer
-        .write(&simple_batch(&schema, vec![1, 2, 3], vec![
+        .write(&simple_batch(&schema, vec![1, 2, 3, 8], vec![
             Some("p1"),
             Some("p2"),
             Some("p3"),
+            Some("p8"),
         ]))
         .await
         .unwrap();
@@ -2241,8 +2312,11 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
     pos_writer
         .write(
             &RecordBatch::try_new(position_delete_arrow_schema(), vec![
-                Arc::new(StringArray::from(vec![avro_path.as_str()])),
-                Arc::new(Int64Array::from(vec![2i64])),
+                Arc::new(StringArray::from(vec![
+                    avro_path.as_str(),
+                    parquet_path.as_str(),
+                ])),
+                Arc::new(Int64Array::from(vec![2i64, 3])),
             ])
             .unwrap(),
         )

@@ -75,7 +75,7 @@ pub fn iceberg::arrow::ArrowFileReader::get_bytes(&mut self, range: core::ops::r
 pub fn iceberg::arrow::ArrowFileReader::get_metadata(&mut self, options: core::option::Option<&parquet::arrow::arrow_reader::ArrowReaderOptions>) -> futures_core::future::BoxFuture<'_, parquet::errors::Result<alloc::sync::Arc<parquet::file::metadata::ParquetMetaData>>>
 pub struct iceberg::arrow::ArrowReader
 impl iceberg::arrow::ArrowReader
-pub fn iceberg::arrow::ArrowReader::apply_parquet_predicate(builder: parquet::arrow::async_reader::ParquetRecordBatchStreamBuilder<iceberg::arrow::ArrowFileReader>, predicate: iceberg::expr::BoundPredicate, schema: &iceberg::spec::Schema, constants: &std::collections::hash::map::HashMap<i32, iceberg::spec::Literal>, positional: bool, row_groups: core::option::Option<alloc::vec::Vec<usize>>, options: &iceberg::arrow::ArrowReaderOptions) -> iceberg::Result<parquet::arrow::async_reader::ParquetRecordBatchStreamBuilder<iceberg::arrow::ArrowFileReader>>
+pub async fn iceberg::arrow::ArrowReader::apply_parquet_filters(builder: parquet::arrow::async_reader::ParquetRecordBatchStreamBuilder<iceberg::arrow::ArrowFileReader>, context: &iceberg::formats::ReaderBuilderContext<arrow_schema::schema::SchemaRef>, positional: bool, options: &iceberg::arrow::ArrowReaderOptions) -> iceberg::Result<parquet::arrow::async_reader::ParquetRecordBatchStreamBuilder<iceberg::arrow::ArrowFileReader>>
 pub fn iceberg::arrow::ArrowReader::filter_row_groups_by_byte_range(parquet_metadata: &alloc::sync::Arc<parquet::file::metadata::ParquetMetaData>, range: core::ops::range::Range<u64>) -> iceberg::Result<alloc::vec::Vec<usize>>
 impl iceberg::arrow::ArrowReader
 pub async fn iceberg::arrow::ArrowReader::build_parquet_reader(parquet_reader: alloc::boxed::Box<dyn iceberg::io::FileRead>, file_size_in_bytes: u64, parquet_read_options: iceberg::arrow::ParquetReadOptions, key_metadata: core::option::Option<&[u8]>) -> iceberg::Result<(iceberg::arrow::ArrowFileReader, parquet::arrow::arrow_reader::ArrowReaderMetadata)>
@@ -99,6 +99,7 @@ impl iceberg::arrow::ArrowReaderOptions
 pub fn iceberg::arrow::ArrowReaderOptions::batch_size(&self) -> core::option::Option<usize>
 pub fn iceberg::arrow::ArrowReaderOptions::bloom_filter_enabled(&self) -> bool
 pub fn iceberg::arrow::ArrowReaderOptions::data_file_concurrency_limit(&self) -> core::option::Option<usize>
+pub fn iceberg::arrow::ArrowReaderOptions::for_parquet_read<S>(context: &iceberg::formats::ReaderBuilderContext<S>) -> iceberg::Result<Self>
 pub fn iceberg::arrow::ArrowReaderOptions::parquet_options(&self) -> &iceberg::arrow::ParquetReadOptions
 pub fn iceberg::arrow::ArrowReaderOptions::row_group_filtering_enabled(&self) -> bool
 pub fn iceberg::arrow::ArrowReaderOptions::row_selection_enabled(&self) -> bool
@@ -320,6 +321,7 @@ pub fn iceberg::cow_rewrite::CowBatchRewriter::rewrite_batch(&self, batch: arrow
 pub mod iceberg::delete_vector
 pub struct iceberg::delete_vector::DeleteVector
 impl iceberg::delete_vector::DeleteVector
+pub fn iceberg::delete_vector::DeleteVector::contains(&self, pos: u64) -> bool
 pub fn iceberg::delete_vector::DeleteVector::deserialize(blob: &[u8]) -> iceberg::Result<Self>
 pub fn iceberg::delete_vector::DeleteVector::insert(&mut self, pos: u64) -> bool
 pub fn iceberg::delete_vector::DeleteVector::insert_positions(&mut self, positions: &[u64]) -> iceberg::Result<usize>
@@ -327,6 +329,8 @@ pub fn iceberg::delete_vector::DeleteVector::is_empty(&self) -> bool
 pub fn iceberg::delete_vector::DeleteVector::iter(&self) -> iceberg::delete_vector::DeleteVectorIterator<'_>
 pub fn iceberg::delete_vector::DeleteVector::len(&self) -> u64
 pub fn iceberg::delete_vector::DeleteVector::new(roaring_treemap: roaring::treemap::RoaringTreemap) -> iceberg::delete_vector::DeleteVector
+impl core::clone::Clone for iceberg::delete_vector::DeleteVector
+pub fn iceberg::delete_vector::DeleteVector::clone(&self) -> iceberg::delete_vector::DeleteVector
 impl core::default::Default for iceberg::delete_vector::DeleteVector
 pub fn iceberg::delete_vector::DeleteVector::default() -> iceberg::delete_vector::DeleteVector
 impl core::fmt::Debug for iceberg::delete_vector::DeleteVector
@@ -907,6 +911,18 @@ pub fn iceberg::formats::DataWriterBuilder<D, S, L, N>::sort_order(self, sort_or
 impl<D, S, L, N> iceberg::formats::ContentWriterBuilder for iceberg::formats::DataWriterBuilder<D, S, L, N> where D: core::marker::Send + core::marker::Sync + 'static, S: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, L: iceberg::writer::file_writer::location_generator::LocationGenerator, N: iceberg::writer::file_writer::location_generator::FileNameGenerator
 pub type iceberg::formats::DataWriterBuilder<D, S, L, N>::Writer = iceberg::formats::DataWriter<iceberg::formats::RollingFileAppender<alloc::sync::Arc<dyn iceberg::formats::dynamic::DynFormatModel<Data = D, Schema = S>>, L, N>>
 pub async fn iceberg::formats::DataWriterBuilder<D, S, L, N>::build(&self, partition: core::option::Option<iceberg::spec::PartitionKey>) -> iceberg::Result<Self::Writer>
+pub struct iceberg::formats::EqualityDeleteSet
+impl iceberg::formats::EqualityDeleteSet
+pub fn iceberg::formats::EqualityDeleteSet::fields(&self) -> &[(alloc::string::String, i32, iceberg::spec::Type)]
+pub fn iceberg::formats::EqualityDeleteSet::filter_batch(&self, batch: arrow_array::record_batch::RecordBatch, schema: &iceberg::spec::Schema) -> iceberg::Result<arrow_array::record_batch::RecordBatch>
+pub fn iceberg::formats::EqualityDeleteSet::keys(&self) -> impl core::iter::traits::iterator::Iterator<Item = &[core::option::Option<iceberg::spec::Datum>]>
+impl core::clone::Clone for iceberg::formats::EqualityDeleteSet
+pub fn iceberg::formats::EqualityDeleteSet::clone(&self) -> iceberg::formats::EqualityDeleteSet
+impl core::cmp::PartialEq for iceberg::formats::EqualityDeleteSet
+pub fn iceberg::formats::EqualityDeleteSet::eq(&self, other: &iceberg::formats::EqualityDeleteSet) -> bool
+impl core::fmt::Debug for iceberg::formats::EqualityDeleteSet
+pub fn iceberg::formats::EqualityDeleteSet::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for iceberg::formats::EqualityDeleteSet
 pub struct iceberg::formats::EqualityDeleteWriteBuilder<D, S>
 impl<D, S> iceberg::formats::EqualityDeleteWriteBuilder<D, S> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static
 pub async fn iceberg::formats::EqualityDeleteWriteBuilder<D, S>::build(self) -> iceberg::Result<impl iceberg::formats::FileAppender<Data = D, Output = iceberg::spec::DataFile> + core::fmt::Debug>
@@ -1019,12 +1035,14 @@ pub fn iceberg::formats::ReadBuilder<D, S>::fmt(&self, f: &mut core::fmt::Format
 pub iceberg::formats::ReaderBuilderContext::batch_size: core::option::Option<usize>
 pub iceberg::formats::ReaderBuilderContext::case_sensitive: bool
 pub iceberg::formats::ReaderBuilderContext::engine_projection: core::option::Option<S>
+pub iceberg::formats::ReaderBuilderContext::equality_deletes: alloc::vec::Vec<alloc::sync::Arc<iceberg::formats::EqualityDeleteSet>>
 pub iceberg::formats::ReaderBuilderContext::file_size_in_bytes: core::option::Option<u64>
 pub iceberg::formats::ReaderBuilderContext::filter: core::option::Option<iceberg::expr::BoundPredicate>
 pub iceberg::formats::ReaderBuilderContext::id_to_constant: std::collections::hash::map::HashMap<i32, iceberg::spec::Literal>
 pub iceberg::formats::ReaderBuilderContext::input_file: iceberg::io::InputFile
 pub iceberg::formats::ReaderBuilderContext::key_metadata: core::option::Option<iceberg::sensitive::SensitiveBytes>
 pub iceberg::formats::ReaderBuilderContext::name_mapping: core::option::Option<alloc::sync::Arc<iceberg::spec::NameMapping>>
+pub iceberg::formats::ReaderBuilderContext::position_deletes: core::option::Option<alloc::sync::Arc<iceberg::delete_vector::DeleteVector>>
 pub iceberg::formats::ReaderBuilderContext::projected_schema: core::option::Option<iceberg::spec::SchemaRef>
 pub iceberg::formats::ReaderBuilderContext::properties: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub iceberg::formats::ReaderBuilderContext::split: core::option::Option<core::ops::range::Range<u64>>
