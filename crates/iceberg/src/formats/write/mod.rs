@@ -116,7 +116,10 @@ pub trait FileAppender: Send {
     /// Number of rows in the current file, or zero if no file is open.
     fn current_row_num(&self) -> usize;
 
-    /// Bytes buffered or flushed for the current file, or zero if no file is open.
+    /// Encoded bytes in the current file, or zero if no file is open.
+    ///
+    /// For data still being encoded, include an estimate of its encoded size.
+    /// Exclude the memory occupied by the input batches.
     fn current_written_size(&self) -> usize;
 
     /// Finishes writing and returns the metadata for the completed file or files.
@@ -135,7 +138,7 @@ pub trait DynFileAppender: Send + 'static {
     fn write<'a>(&'a mut self, data: &'a Self::Data) -> BoxFuture<'a, Result<()>>;
     /// Number of rows in the current file, or zero if no file is open.
     fn current_row_num(&self) -> usize;
-    /// Bytes buffered or flushed for the current file, or zero if no file is open.
+    /// Encoded size of the current file, as defined by [`FileAppender::current_written_size`].
     fn current_written_size(&self) -> usize;
     /// Finishes writing and returns the metadata for the completed file or files.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<Self::Output>>;

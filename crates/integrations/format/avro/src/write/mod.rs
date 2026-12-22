@@ -18,7 +18,9 @@
 mod convert;
 
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow_array::cast::AsArray;
 use arrow_array::{RecordBatch, RecordBatchOptions};
@@ -91,6 +93,25 @@ impl FileAppenderBuilder for AvroAppenderBuilder {
     }
 }
 
+// arrow-avro exposes its sink only when the writer is consumed.
+#[derive(Default)]
+struct OcfBuffer {
+    bytes: Vec<u8>,
+    len: Arc<AtomicUsize>,
+}
+
+impl Write for OcfBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(buf);
+        self.len.store(self.bytes.len(), Ordering::Relaxed);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Appends Arrow record batches to one Avro file.
 pub struct AvroFileAppender {
     output_file: OutputFile,
@@ -98,9 +119,9 @@ pub struct AvroFileAppender {
     writer_arrow_schema: ArrowSchemaRef,
     engine_schema: Option<ArrowSchemaRef>,
     content: DataContentType,
-    writer: ArrowAvroWriter<Vec<u8>, IcebergAvroOcfFormat>,
+    writer: ArrowAvroWriter<OcfBuffer, IcebergAvroOcfFormat>,
     current_row_num: usize,
-    approx_payload_bytes: usize,
+    encoded_bytes: Arc<AtomicUsize>,
     key_metadata: Option<StandardKeyMetadata>,
     min_delete_path: Option<String>,
     max_delete_path: Option<String>,
@@ -173,9 +194,11 @@ impl AvroFileAppender {
 
         let key_metadata =
             resolve_encryption_key_metadata(key_metadata, encryption_key, aad_prefix)?;
+        let buffer = OcfBuffer::default();
+        let encoded_bytes = Arc::clone(&buffer.len);
         let writer = AvroWriterBuilder::new(writer_arrow_schema.as_ref().clone())
             .with_compression(codec)
-            .build::<Vec<u8>, IcebergAvroOcfFormat>(Vec::new())
+            .build::<_, IcebergAvroOcfFormat>(buffer)
             .map_err(|e| {
                 Error::new(
                     ErrorKind::Unexpected,
@@ -192,7 +215,7 @@ impl AvroFileAppender {
             content,
             writer,
             current_row_num: 0,
-            approx_payload_bytes: 0,
+            encoded_bytes,
             key_metadata,
             min_delete_path: None,
             max_delete_path: None,
@@ -264,11 +287,11 @@ impl FileAppender for AvroFileAppender {
                 })?
         };
 
-        self.current_row_num += avro_batch.num_rows();
-        self.approx_payload_bytes += avro_batch.get_array_memory_size();
         self.writer.write(&avro_batch).map_err(|e| {
             Error::new(ErrorKind::Unexpected, "Failed to write Avro batch").with_source(e)
-        })
+        })?;
+        self.current_row_num += avro_batch.num_rows();
+        Ok(())
     }
 
     fn current_row_num(&self) -> usize {
@@ -276,14 +299,14 @@ impl FileAppender for AvroFileAppender {
     }
 
     fn current_written_size(&self) -> usize {
-        self.approx_payload_bytes
+        self.encoded_bytes.load(Ordering::Relaxed)
     }
 
     async fn close(mut self) -> Result<DataFileBuilder> {
         self.writer.finish().map_err(|e| {
             Error::new(ErrorKind::Unexpected, "Failed to finish Avro OCF writer").with_source(e)
         })?;
-        let plaintext = Bytes::from(self.writer.into_inner());
+        let plaintext = Bytes::from(self.writer.into_inner().bytes);
         let location = self.output_file.location().to_string();
 
         let (stored_size, encoded_key_metadata) = match self.key_metadata {

@@ -1453,6 +1453,55 @@ async fn typed_builders_roll_physical_appenders_without_a_registry(
     Ok(())
 }
 
+#[rstest]
+#[case::deflate("deflate")]
+#[case::uncompressed("uncompressed")]
+#[tokio::test]
+async fn avro_rolls_at_the_encoded_size_of_sliced_batches(
+    #[case] codec: &str,
+) -> iceberg::Result<()> {
+    let io = FileIO::new_with_memory();
+    let schema = simple_schema();
+    let parent = simple_batch(&schema, vec![7; 8192], vec![Some("same"); 8192]);
+    let slice = parent.slice(42, 128);
+    let mut context = AppenderBuilderContext::new(io.clone(), "memory:///reference.avro");
+    context.schema = Some(schema);
+    context
+        .properties
+        .insert("write.avro.compression-codec".into(), codec.into());
+    let mut reference = AvroAppenderBuilder.build(context.clone()).await?;
+    reference.write(&slice).await?;
+    let first = reference.current_written_size();
+    reference.write(&slice).await?;
+    let target = reference.current_written_size();
+    reference.close().await?;
+    assert_eq!(
+        target,
+        io.new_input(&context.output_path)?.read().await?.len()
+    );
+    assert!(first < target && target < slice.get_array_memory_size());
+
+    let mut rolling = RollingFileAppender::from_builder(
+        AvroAppenderBuilder,
+        context,
+        DefaultLocationGenerator::with_data_location("memory:///data".into()),
+        DefaultFileNameGenerator::new("part".into(), None, DataFileFormat::Avro),
+        target,
+    );
+    rolling.write(&slice).await?;
+    assert_eq!(rolling.current_written_size(), first);
+    rolling.write(&slice).await?;
+    assert_eq!(rolling.current_written_size(), 0);
+    let files = rolling.close().await?;
+    assert_eq!(files.len(), 1);
+    let file = files.into_iter().next().unwrap().build().unwrap();
+    assert_eq!(
+        (file.record_count(), file.file_size_in_bytes()),
+        (256, target as u64)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn rolling_preserves_completed_files_when_the_next_path_exists() -> iceberg::Result<()> {
     let io = FileIO::new_with_memory();
