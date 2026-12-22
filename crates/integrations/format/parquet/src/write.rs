@@ -120,7 +120,7 @@ impl ParquetFileAppender {
             content,
             properties,
             metadata,
-            overwrite,
+            creation_mode,
             key_metadata,
             encryption_key,
             aad_prefix,
@@ -147,7 +147,7 @@ impl ParquetFileAppender {
         };
 
         let output_file = file_io.new_output(output_path)?;
-        ensure_output_writable(&output_file, overwrite).await?;
+        ensure_output_writable(&output_file, creation_mode).await?;
         let target_arrow_schema = Arc::new(schema_to_arrow_schema(&schema)?);
         let builder = parquet_writer_builder(properties, metadata, content, schema)?;
         let key_metadata =

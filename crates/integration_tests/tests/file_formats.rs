@@ -35,8 +35,9 @@ use iceberg::expr::Reference;
 use iceberg::formats::{
     AppenderBuilderContext, ClusteredWriter, ContentWriter, ContentWriterBuilder,
     ContentWriterConfig, DataWriterBuilder, EqualityDeleteWriterBuilder, FanoutWriter,
-    FileAppender, FileAppenderBuilder, FileReaderBuilder, FormatModel, FormatModelRegistry,
-    PartitionedWriter, PositionDeleteWriterBuilder, ReaderBuilderContext, RollingFileAppender,
+    FileAppender, FileAppenderBuilder, FileCreationMode, FileReaderBuilder, FormatModel,
+    FormatModelRegistry, PartitionedWriter, PositionDeleteWriterBuilder, ReaderBuilderContext,
+    RollingFileAppender,
 };
 use iceberg::io::{FileIO, LocalFsStorageFactory};
 use iceberg::memory::{MEMORY_CATALOG_WAREHOUSE, MemoryCatalogBuilder};
@@ -1506,6 +1507,86 @@ fn partition_key(schema: &SchemaRef, id: i32) -> iceberg::Result<PartitionKey> {
         schema.clone(),
         Struct::from_iter([Some(Literal::int(id))]),
     ))
+}
+
+#[rstest]
+#[tokio::test]
+async fn fanout_checks_the_engine_schema_on_each_roll(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    let schema = simple_schema();
+    let config = content_config(
+        &format_registry(),
+        &FileIO::new_with_memory(),
+        format,
+        "data",
+    )?
+    .engine_schema(Arc::new(schema_to_arrow_schema(&schema)?))
+    .target_file_size(1);
+    let mut writer = FanoutWriter::new(DataWriterBuilder::new(config, schema.clone()));
+    for id in [1, 2, 1] {
+        let key = partition_key(&schema, id)?;
+        let batch = simple_batch(&schema, vec![id], vec![None]);
+        let err = writer.write(&key, &batch.project(&[0])?).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DataInvalid);
+        assert!(err.message().contains("engine schema column count"));
+        writer.write(&key, &batch).await?;
+    }
+    assert_eq!(writer.close().await?.len(), 3);
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn clustered_writes_require_explicit_overwrite_for_existing_files(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    let io = FileIO::new_with_memory();
+    let registry = format_registry();
+    let schema = simple_schema();
+    let first_path = format!("memory:///eq/id_part=1/part-00000.{format}");
+    io.new_output(&first_path)?.write("existing".into()).await?;
+    let config = content_config(&registry, &io, format, "eq")?;
+    let mut writer =
+        ClusteredWriter::new(EqualityDeleteWriterBuilder::new(config, schema.clone(), [
+            1,
+        ]));
+    let err = writer
+        .write(
+            &partition_key(&schema, 1)?,
+            &simple_batch(&schema, vec![1], vec![None]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::PreconditionFailed);
+    assert_eq!(io.new_input(&first_path)?.read().await?, "existing");
+
+    let config = content_config(&registry, &io, format, "eq")?
+        .creation_mode(FileCreationMode::Overwrite)
+        .target_file_size(1);
+    let mut writer =
+        ClusteredWriter::new(EqualityDeleteWriterBuilder::new(config, schema.clone(), [
+            1,
+        ]));
+    for (index, id) in [1, 1, 2].into_iter().enumerate() {
+        let path = format!("memory:///eq/id_part={id}/part-{index:05}.{format}");
+        io.new_output(&path)?.write("existing".into()).await?;
+        writer
+            .write(
+                &partition_key(&schema, id)?,
+                &simple_batch(&schema, vec![id], vec![None]),
+            )
+            .await?;
+    }
+    let files = writer.close().await?;
+    assert_eq!(files.len(), 3);
+    for file in files {
+        assert_eq!(
+            io.new_input(file.file_path())?.metadata().await?.size,
+            file.file_size_in_bytes()
+        );
+    }
+    Ok(())
 }
 
 #[rstest]

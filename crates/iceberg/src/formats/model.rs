@@ -109,8 +109,8 @@ mod tests {
         CustomAppender, CustomEngineSchema, CustomFormatModel, CustomReadBuilder, CustomRow,
     };
     use crate::formats::{
-        AppenderBuilderContext, FileAppender, FileAppenderBuilder, FileReader, FileReaderBuilder,
-        FormatModelRegistry, ReaderBuilderContext,
+        AppenderBuilderContext, FileAppender, FileAppenderBuilder, FileCreationMode, FileReader,
+        FileReaderBuilder, FormatModelRegistry, ReaderBuilderContext,
     };
     use crate::io::FileIO;
     use crate::spec::{DataContentType, DataFileFormat};
@@ -129,8 +129,8 @@ mod tests {
             let mut context = AppenderBuilderContext::new(io.clone(), &path);
             context.engine_schema = Some(CustomEngineSchema);
             assert_eq!(
-                (context.content, context.overwrite),
-                (DataContentType::Data, false)
+                (context.content, context.creation_mode),
+                (DataContentType::Data, FileCreationMode::FailIfExists)
             );
             let mut appender: CustomAppender = builder.build(context).await?;
             appender.write(&CustomRow(id)).await?;

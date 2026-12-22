@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::rolling::FilePaths;
-use super::{AppenderBuilderContext, DynFormatModelRef, RollingFileAppender};
+use super::{AppenderBuilderContext, DynFormatModelRef, FileCreationMode, RollingFileAppender};
 use crate::Result;
 use crate::encryption::AesKeySize;
 use crate::io::FileIO;
@@ -92,6 +92,18 @@ where
     /// Rolls each partition independently after a whole record or batch reaches the target.
     pub fn target_file_size(mut self, bytes: usize) -> Self {
         self.target_bytes = bytes;
+        self
+    }
+
+    /// Sets the engine schema of incoming records or batches for every partition.
+    pub fn engine_schema(mut self, schema: S) -> Self {
+        self.context.engine_schema = Some(schema);
+        self
+    }
+
+    /// Sets the creation mode for every file, defaulting to [`FileCreationMode::FailIfExists`].
+    pub fn creation_mode(mut self, mode: FileCreationMode) -> Self {
+        self.context.creation_mode = mode;
         self
     }
 

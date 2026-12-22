@@ -73,18 +73,34 @@ pub fn resolve_encryption_key_metadata(
     }
 }
 
-/// Checks that the output location can be used with the requested overwrite policy.
-pub async fn ensure_output_writable(output_file: &OutputFile, overwrite: bool) -> Result<()> {
-    if !overwrite && output_file.exists().await? {
-        return Err(Error::new(
+/// Controls how an appender handles an existing output file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FileCreationMode {
+    /// Check for an existing file before writing and fail if found.
+    ///
+    /// This check is separate from file creation. Concurrent writers must use unique paths.
+    #[default]
+    FailIfExists,
+    /// Allow replacing an existing file without checking for it first.
+    Overwrite,
+}
+
+/// Checks the output path according to the file creation mode.
+pub async fn ensure_output_writable(
+    output_file: &OutputFile,
+    creation_mode: FileCreationMode,
+) -> Result<()> {
+    match creation_mode {
+        FileCreationMode::FailIfExists if output_file.exists().await? => Err(Error::new(
             ErrorKind::PreconditionFailed,
             format!(
                 "Already exists, cannot overwrite: {}",
                 output_file.location()
             ),
-        ));
+        )),
+        FileCreationMode::FailIfExists | FileCreationMode::Overwrite => Ok(()),
     }
-    Ok(())
 }
 
 /// Appends records or batches and returns the resulting metadata on close.
@@ -191,8 +207,8 @@ pub struct AppenderBuilderContext<S> {
     pub properties: HashMap<String, String>,
     /// Key-value entries for the file header or footer.
     pub metadata: HashMap<String, String>,
-    /// Whether the target file may be overwritten.
-    pub overwrite: bool,
+    /// How to handle an existing file at the output path.
+    pub creation_mode: FileCreationMode,
     /// Key metadata for encrypting the file.
     pub key_metadata: Option<StandardKeyMetadata>,
     /// Data encryption key for the file.
@@ -212,7 +228,7 @@ impl<S> AppenderBuilderContext<S> {
             content: DataContentType::Data,
             properties: HashMap::new(),
             metadata: HashMap::new(),
-            overwrite: false,
+            creation_mode: FileCreationMode::default(),
             key_metadata: None,
             encryption_key: None,
             aad_prefix: None,
@@ -313,7 +329,7 @@ where
 
     /// Allows overwriting the target file if it already exists.
     pub fn overwrite(mut self) -> Self {
-        self.context.overwrite = true;
+        self.context.creation_mode = FileCreationMode::Overwrite;
         self
     }
 

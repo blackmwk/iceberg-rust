@@ -832,16 +832,30 @@ pub fn M::open_reader(&self, context: iceberg::formats::ReaderBuilderContext<<M 
 pub fn M::open_writer(&self, context: iceberg::formats::AppenderBuilderContext<<M as iceberg::formats::FormatModel>::Schema>) -> futures_core::future::BoxFuture<'_, iceberg::Result<iceberg::formats::dynamic::BoxFileAppender<<M as iceberg::formats::FormatModel>::Data, iceberg::spec::DataFileBuilder>>>
 pub type iceberg::formats::dynamic::BoxFileAppender<D, O> = alloc::boxed::Box<dyn iceberg::formats::dynamic::DynFileAppender<Data = D, Output = O>>
 pub type iceberg::formats::dynamic::DynFormatModelRef<D, S> = alloc::sync::Arc<dyn iceberg::formats::dynamic::DynFormatModel<Data = D, Schema = S>>
+#[non_exhaustive] pub enum iceberg::formats::FileCreationMode
+pub iceberg::formats::FileCreationMode::FailIfExists
+pub iceberg::formats::FileCreationMode::Overwrite
+impl core::clone::Clone for iceberg::formats::FileCreationMode
+pub fn iceberg::formats::FileCreationMode::clone(&self) -> iceberg::formats::FileCreationMode
+impl core::cmp::Eq for iceberg::formats::FileCreationMode
+impl core::cmp::PartialEq for iceberg::formats::FileCreationMode
+pub fn iceberg::formats::FileCreationMode::eq(&self, other: &iceberg::formats::FileCreationMode) -> bool
+impl core::default::Default for iceberg::formats::FileCreationMode
+pub fn iceberg::formats::FileCreationMode::default() -> iceberg::formats::FileCreationMode
+impl core::fmt::Debug for iceberg::formats::FileCreationMode
+pub fn iceberg::formats::FileCreationMode::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for iceberg::formats::FileCreationMode
+impl core::marker::StructuralPartialEq for iceberg::formats::FileCreationMode
 #[non_exhaustive] pub struct iceberg::formats::AppenderBuilderContext<S>
 pub iceberg::formats::AppenderBuilderContext::aad_prefix: core::option::Option<alloc::boxed::Box<[u8]>>
 pub iceberg::formats::AppenderBuilderContext::content: iceberg::spec::DataContentType
+pub iceberg::formats::AppenderBuilderContext::creation_mode: iceberg::formats::FileCreationMode
 pub iceberg::formats::AppenderBuilderContext::encryption_key: core::option::Option<iceberg::encryption::SecureKey>
 pub iceberg::formats::AppenderBuilderContext::engine_schema: core::option::Option<S>
 pub iceberg::formats::AppenderBuilderContext::file_io: iceberg::io::FileIO
 pub iceberg::formats::AppenderBuilderContext::key_metadata: core::option::Option<iceberg::encryption::StandardKeyMetadata>
 pub iceberg::formats::AppenderBuilderContext::metadata: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub iceberg::formats::AppenderBuilderContext::output_path: alloc::string::String
-pub iceberg::formats::AppenderBuilderContext::overwrite: bool
 pub iceberg::formats::AppenderBuilderContext::properties: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub iceberg::formats::AppenderBuilderContext::schema: core::option::Option<iceberg::spec::SchemaRef>
 impl<S> iceberg::formats::AppenderBuilderContext<S>
@@ -857,7 +871,9 @@ pub async fn iceberg::formats::ClusteredWriter<B>::close(self) -> iceberg::Resul
 pub async fn iceberg::formats::ClusteredWriter<B>::write(&mut self, key: &iceberg::spec::PartitionKey, data: &Self::Data) -> iceberg::Result<()>
 pub struct iceberg::formats::ContentWriterConfig<D, S, L, N>
 impl<D, S, L, N> iceberg::formats::ContentWriterConfig<D, S, L, N> where D: core::marker::Send + 'static, S: core::marker::Send + core::marker::Sync + 'static, L: iceberg::writer::file_writer::location_generator::LocationGenerator, N: iceberg::writer::file_writer::location_generator::FileNameGenerator
+pub fn iceberg::formats::ContentWriterConfig<D, S, L, N>::creation_mode(self, mode: iceberg::formats::FileCreationMode) -> Self
 pub fn iceberg::formats::ContentWriterConfig<D, S, L, N>::encryption(self, size: iceberg::encryption::AesKeySize) -> Self
+pub fn iceberg::formats::ContentWriterConfig<D, S, L, N>::engine_schema(self, schema: S) -> Self
 pub fn iceberg::formats::ContentWriterConfig<D, S, L, N>::metadata(self, metadata: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>) -> Self
 pub fn iceberg::formats::ContentWriterConfig<D, S, L, N>::new(model: iceberg::formats::dynamic::DynFormatModelRef<D, S>, io: iceberg::io::FileIO, location_generator: L, file_name_generator: N) -> Self
 pub fn iceberg::formats::ContentWriterConfig<D, S, L, N>::properties(self, properties: std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>) -> Self
@@ -1109,7 +1125,7 @@ impl<B: iceberg::formats::ContentWriterBuilder> iceberg::formats::PartitionedWri
 pub type iceberg::formats::FanoutWriter<B>::Data = <<B as iceberg::formats::ContentWriterBuilder>::Writer as iceberg::formats::ContentWriter>::Data
 pub async fn iceberg::formats::FanoutWriter<B>::close(self) -> iceberg::Result<alloc::vec::Vec<iceberg::spec::DataFile>>
 pub async fn iceberg::formats::FanoutWriter<B>::write(&mut self, key: &iceberg::spec::PartitionKey, data: &Self::Data) -> iceberg::Result<()>
-pub async fn iceberg::formats::ensure_output_writable(output_file: &iceberg::io::OutputFile, overwrite: bool) -> iceberg::Result<()>
+pub async fn iceberg::formats::ensure_output_writable(output_file: &iceberg::io::OutputFile, creation_mode: iceberg::formats::FileCreationMode) -> iceberg::Result<()>
 pub fn iceberg::formats::resolve_encryption_key_metadata(key_metadata: core::option::Option<iceberg::encryption::StandardKeyMetadata>, encryption_key: core::option::Option<iceberg::encryption::SecureKey>, aad_prefix: core::option::Option<alloc::boxed::Box<[u8]>>) -> iceberg::Result<core::option::Option<iceberg::encryption::StandardKeyMetadata>>
 pub type iceberg::formats::BoxBatchStream<D> = futures_core::stream::BoxStream<'static, iceberg::Result<D>>
 pub type iceberg::formats::BoxFileReader<D, S> = core::pin::Pin<alloc::boxed::Box<dyn iceberg::formats::FileReader<Data = D, Schema = S, Item = iceberg::Result<D>>>>
