@@ -21,26 +21,24 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BooleanArray, Int64Array, RecordBatch, RecordBatchOptions};
-use arrow_avro::reader::ReaderBuilder as AvroReaderBuilder;
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions};
+use arrow_avro::reader::ReaderBuilder as OcfReaderBuilder;
 use arrow_avro::schema::SCHEMA_METADATA_KEY;
 use arrow_schema::{DataType, Field, Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
-use arrow_select::filter::filter_record_batch;
-use futures::StreamExt;
 use serde_json::Value as JsonValue;
 
 use self::rehydrate::{avro_json_has_field_ids, rehydrate_avro_batch};
 use super::ocf::slice_ocf_by_byte_range;
 use crate::arrow::{ArrowBatchReader, FIELD_ID_META_KEY, RecordBatchTransformer};
 use crate::encryption::{EncryptedInputFile, StandardKeyMetadata};
-use crate::formats::{FileReader, FileReaderBuilder, ReaderBuilderContext};
+use crate::formats::{FileReaderBuilder, ReaderBuilderContext};
 use crate::metadata_columns::{RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_POS};
 use crate::{Error, ErrorKind, Result};
 
 /// Opens Avro files as Arrow record batch streams.
-pub struct AvroReadBuilder;
+pub struct AvroReaderBuilder;
 
-impl FileReaderBuilder for AvroReadBuilder {
+impl FileReaderBuilder for AvroReaderBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
     type Reader = ArrowBatchReader;
@@ -55,8 +53,6 @@ impl FileReaderBuilder for AvroReadBuilder {
             batch_size,
             id_to_constant,
             key_metadata,
-            position_deletes,
-            equality_deletes,
             ..
         } = context;
         let key_metadata = key_metadata
@@ -79,7 +75,7 @@ impl FileReaderBuilder for AvroReadBuilder {
             None => (raw_bytes, 0i64),
         };
 
-        let mut reader_builder = AvroReaderBuilder::new();
+        let mut reader_builder = OcfReaderBuilder::new();
         if let Some(bs) = batch_size {
             reader_builder = reader_builder.with_batch_size(bs);
         }
@@ -99,7 +95,6 @@ impl FileReaderBuilder for AvroReadBuilder {
 
         let has_field_ids = avro_json_has_field_ids(&avro_schema);
 
-        let delete_projection = projected_schema.clone();
         let hydrate = move |batch, start_pos| {
             let batch = rehydrate_avro_batch(
                 batch,
@@ -122,41 +117,9 @@ impl FileReaderBuilder for AvroReadBuilder {
             })?;
             let batch_start_pos = current_row_pos;
             current_row_pos += batch.num_rows() as i64;
-            let batch = hydrate(batch, batch_start_pos)?;
-            let Some(deletes) = &position_deletes else {
-                return Ok(batch);
-            };
-            let mask = BooleanArray::from_iter(
-                (0..batch.num_rows())
-                    .map(|index| Some(!deletes.contains(batch_start_pos as u64 + index as u64))),
-            );
-            Ok(filter_record_batch(&batch, &mask)?)
+            hydrate(batch, batch_start_pos)
         }));
-        if equality_deletes.is_empty() {
-            return ArrowBatchReader::try_new(
-                source_schema,
-                stream,
-                transformer,
-                engine_projection,
-            );
-        }
-        // Compare evolved Iceberg values before conversion to the engine's schema.
-        let schema = delete_projection.ok_or_else(|| {
-            Error::new(
-                ErrorKind::DataInvalid,
-                "Equality deletes require an Iceberg projection containing the equality fields",
-            )
-        })?;
-        let batches = ArrowBatchReader::try_new(source_schema, stream, transformer, None)?;
-        let output = batches.schema().clone();
-        let stream = batches.map(move |batch| {
-            let mut batch = batch?;
-            for set in &equality_deletes {
-                batch = set.filter_batch(batch, &schema)?;
-            }
-            Ok(batch)
-        });
-        ArrowBatchReader::try_new(output, stream, None, engine_projection)
+        ArrowBatchReader::try_new(source_schema, stream, transformer, engine_projection)
     }
 }
 

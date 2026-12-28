@@ -187,6 +187,10 @@ impl FileAppender for ParquetFileAppender {
         self.writer.current_written_size()
     }
 
+    async fn abort(self) -> Result<()> {
+        self.writer.abort().await
+    }
+
     async fn close(self) -> Result<DataFileBuilder> {
         let mut builder = self.writer.close_file().await?;
         builder.content(self.content);

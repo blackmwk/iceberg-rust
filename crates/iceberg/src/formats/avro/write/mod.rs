@@ -302,6 +302,11 @@ impl FileAppender for AvroFileAppender {
         self.encoded_bytes.load(Ordering::Relaxed)
     }
 
+    async fn abort(self) -> Result<()> {
+        // The OCF is buffered until close. No storage writer has been opened.
+        Ok(())
+    }
+
     async fn close(mut self) -> Result<DataFileBuilder> {
         self.writer.finish().map_err(|e| {
             Error::new(ErrorKind::Unexpected, "Failed to finish Avro OCF writer").with_source(e)
@@ -317,9 +322,9 @@ impl FileAppender for AvroFileAppender {
                 (file_meta.size, Some(updated_km.encode()?.into_vec()))
             }
             None => {
-                let size = plaintext.len() as u64;
-                self.output_file.write(plaintext).await?;
-                (size, None)
+                let file_meta =
+                    crate::io::write_and_close(self.output_file.writer().await?, plaintext).await?;
+                (file_meta.size, None)
             }
         };
 

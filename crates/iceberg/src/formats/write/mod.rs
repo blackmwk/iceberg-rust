@@ -123,7 +123,14 @@ pub trait FileAppender: Send {
     fn current_written_size(&self) -> usize;
 
     /// Finishes writing and returns the metadata for the completed file or files.
+    /// On failure, attempt to abort active work before returning the error.
     fn close(self) -> impl Future<Output = Result<Self::Output>> + Send;
+
+    /// Abandons active output without finalizing it. Call this explicitly when
+    /// abandoning a write, including after a write error. Drop cannot await cleanup.
+    /// Cancel uploads and discard partial files where the storage backend permits.
+    /// The caller remains responsible for completed files from earlier rolls.
+    fn abort(self) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Object-safe adapter for a [`FileAppender`] with a known input and output type.
@@ -142,6 +149,8 @@ pub trait DynFileAppender: Send + 'static {
     fn current_written_size(&self) -> usize;
     /// Finishes writing and returns the metadata for the completed file or files.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<Self::Output>>;
+    /// Abandons active output as defined by [`FileAppender::abort`].
+    fn abort(self: Box<Self>) -> BoxFuture<'static, Result<()>>;
 }
 
 /// A type-erased appender that accepts `D` and returns `O` on close.
@@ -166,6 +175,10 @@ impl<W: FileAppender + 'static> DynFileAppender for W {
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<Self::Output>> {
         Box::pin(FileAppender::close(*self))
     }
+
+    fn abort(self: Box<Self>) -> BoxFuture<'static, Result<()>> {
+        Box::pin(FileAppender::abort(*self))
+    }
 }
 
 /// Appends to one physical file opened through a registered model.
@@ -189,6 +202,10 @@ impl<D: Send + 'static> FileAppender for ModelAppender<D> {
 
     fn close(self) -> impl Future<Output = Result<DataFileBuilder>> + Send {
         self.0.close()
+    }
+
+    fn abort(self) -> impl Future<Output = Result<()>> + Send {
+        self.0.abort()
     }
 }
 
@@ -401,6 +418,10 @@ where F: FnOnce(DataFileBuilder) -> Result<DataFile> + Send
 
     async fn close(self) -> Result<DataFile> {
         (self.finish)(self.appender.close().await?)
+    }
+
+    async fn abort(self) -> Result<()> {
+        self.appender.abort().await
     }
 }
 

@@ -36,7 +36,7 @@ mod write;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef as ArrowSchemaRef;
-pub use read::AvroReadBuilder;
+pub use read::AvroReaderBuilder;
 pub use write::{AvroAppenderBuilder, AvroFileAppender};
 
 use crate::formats::FormatModel;
@@ -57,15 +57,15 @@ impl AvroFormatModel {
 impl FormatModel for AvroFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type ReadBuilder = AvroReadBuilder;
+    type ReaderBuilder = AvroReaderBuilder;
     type AppenderBuilder = AvroAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Avro
     }
 
-    fn read_builder(&self) -> Self::ReadBuilder {
-        AvroReadBuilder
+    fn reader_builder(&self) -> Self::ReaderBuilder {
+        AvroReaderBuilder
     }
 
     fn appender_builder(&self) -> Self::AppenderBuilder {

@@ -37,6 +37,7 @@ use parquet::arrow::{
 };
 use parquet::encryption::decrypt::FileDecryptionProperties;
 
+use super::positional_deletes::apply_position_deletes;
 use super::predicate_visitor::{
     PredicateResult, build_batch_predicate_evaluator, collect_predicate_field_ids,
     residual_for_missing_fields,
@@ -55,7 +56,7 @@ use crate::expr::BoundPredicate;
 use crate::expr::visitors::bloom_filter_evaluator::{
     BloomFilterEvaluator, ColumnBloomFilter, collect_bloom_filter_field_ids,
 };
-use crate::formats::{FormatModelRegistry, ReadBuilder, ReaderBuilderContext};
+use crate::formats::{FormatModelRegistry, ReaderBuilder, ReaderBuilderContext};
 use crate::io::{FileIO, FileMetadata, FileRead};
 use crate::metadata_columns::{
     RESERVED_COL_NAME_POS, RESERVED_FIELD_ID_FILE, RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
@@ -652,7 +653,9 @@ impl FileScanTaskReader {
         let project_last_updated_seq = task
             .project_field_ids()
             .contains(&RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER);
-        let need_pos = project_pos || (project_row_id && task.first_row_id().is_some());
+        let need_pos = position_deletes.is_some()
+            || project_pos
+            || (project_row_id && task.first_row_id().is_some());
 
         let mut needed_data_ids: HashSet<i32> = task
             .project_field_ids()
@@ -709,27 +712,25 @@ impl FileScanTaskReader {
             .new_input(task.data_file_path())?
             .with_read_counter(Arc::clone(self.scan_metrics.bytes_read_counter()));
         let mut context = ReaderBuilderContext::new(input);
-        context.position_deletes = position_deletes;
-        context.equality_deletes = equality_deletes;
         context.file_size_in_bytes = Some(task.file_size_in_bytes());
         context.split = task_byte_range(&task);
         if task.data_file_format() == DataFileFormat::Parquet {
             context.properties = self.options.parquet_properties();
         }
-        let mut read_builder = ReadBuilder::new(model, context)
+        let mut reader_builder = ReaderBuilder::new(model, context)
             .project(read_schema)
             .case_sensitive(task.case_sensitive());
         if let Some(ref pred) = final_predicate {
-            read_builder = read_builder.filter(pred.clone());
+            reader_builder = reader_builder.filter(pred.clone());
         }
         if let Some(bs) = self.options.batch_size() {
-            read_builder = read_builder.batch_size(bs);
+            reader_builder = reader_builder.batch_size(bs);
         }
         if let Some(nm) = task.name_mapping() {
-            read_builder = read_builder.with_name_mapping(Arc::clone(nm));
+            reader_builder = reader_builder.with_name_mapping(Arc::clone(nm));
         }
         if let Some(km) = task.key_metadata() {
-            read_builder = read_builder.with_key_metadata(km);
+            reader_builder = reader_builder.with_key_metadata(km);
         }
         if let (Some(spec), Some(data)) = (task.partition_spec(), task.partition()) {
             let part_consts: HashMap<i32, Literal> = constants_map(spec, data, task.schema())?
@@ -737,7 +738,7 @@ impl FileScanTaskReader {
                 .map(|(id, datum)| (id, Literal::Primitive(datum.literal().clone())))
                 .collect();
             if !part_consts.is_empty() {
-                read_builder = read_builder.id_to_constant(part_consts);
+                reader_builder = reader_builder.id_to_constant(part_consts);
             }
         }
 
@@ -816,13 +817,21 @@ impl FileScanTaskReader {
         let raw_stream = self
             .runtime
             .io()
-            .spawn(read_builder.build())
+            .spawn(reader_builder.build())
             .abort_on_drop()
             .await??;
         let mut pred_eval: Option<(ArrowSchemaRef, Box<PredicateResult>)> = None;
 
         let stream = raw_stream.map(move |batch_res| {
             let mut batch = batch_res?;
+
+            // Filter evolved values before the final projection drops helper columns.
+            if let Some(deletes) = &position_deletes {
+                batch = apply_position_deletes(batch, deletes)?;
+            }
+            for set in &equality_deletes {
+                batch = set.filter_batch(batch, task.schema())?;
+            }
 
             if let Some(ref pred) = final_predicate
                 && batch.num_rows() > 0

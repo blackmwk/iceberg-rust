@@ -33,7 +33,7 @@ use iceberg::arrow::{coerce_batch_to_arrow_schema, schema_to_arrow_schema};
 use iceberg::encryption::{AesKeySize, SecureKey, StandardKeyMetadata};
 use iceberg::expr::Reference;
 use iceberg::formats::avro::{AvroAppenderBuilder, AvroFormatModel};
-use iceberg::formats::parquet::{ParquetAppenderBuilder, ParquetFormatModel, ParquetReadBuilder};
+use iceberg::formats::parquet::{ParquetAppenderBuilder, ParquetFormatModel, ParquetReaderBuilder};
 use iceberg::formats::{
     AppenderBuilderContext, ClusteredWriter, ContentWriter, ContentWriterBuilder,
     ContentWriterConfig, DataWriterBuilder, EqualityDeleteWriterBuilder, FanoutWriter,
@@ -167,7 +167,7 @@ fn registry_rejects_duplicate_registration_and_schema_type_mismatch() {
 #[case::parquet(DataFileFormat::Parquet)]
 #[case::avro(DataFileFormat::Avro)]
 #[tokio::test]
-async fn data_writer_and_read_builder_roundtrip_primitives_and_nested_types(
+async fn data_writer_and_reader_builder_roundtrip_primitives_and_nested_types(
     #[case] format: DataFileFormat,
 ) {
     let schema = Arc::new(
@@ -357,7 +357,7 @@ async fn data_writer_and_read_builder_roundtrip_primitives_and_nested_types(
     assert_eq!(data_file.record_count(), 2);
 
     let batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -417,7 +417,7 @@ async fn data_writer_coerces_engine_schema_and_engine_projection_widens_output(
         Field::new("name", DataType::LargeUtf8, true),
     ]));
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -467,7 +467,7 @@ async fn data_writer_empty_file_roundtrips_zero_rows(#[case] format: DataFileFor
     assert!(df.file_size_in_bytes() > 0);
 
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -552,7 +552,9 @@ async fn data_writer_partition_validation_and_metadata(#[case] format: DataFileF
 #[case::parquet(DataFileFormat::Parquet)]
 #[case::avro(DataFileFormat::Avro)]
 #[tokio::test]
-async fn read_builder_projects_evolves_types_and_injects_constants(#[case] format: DataFileFormat) {
+async fn reader_builder_projects_evolves_types_and_injects_constants(
+    #[case] format: DataFileFormat,
+) {
     let write_schema = simple_schema();
     let file_io = FileIO::new_with_memory();
     let path = format!("memory:///evolve/data.{format}");
@@ -600,7 +602,7 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
     );
 
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -642,7 +644,7 @@ async fn read_builder_projects_evolves_types_and_injects_constants(#[case] forma
         .build()
         .unwrap();
     let reader = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -852,7 +854,7 @@ async fn writer_overwrite_default_rejects_existing_file_and_overwrite_replaces_i
     w2.close().await.unwrap();
 
     let read_batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -976,7 +978,8 @@ async fn registry_reader_uses_context_properties_and_allows_overrides() -> icebe
     for (override_size, expected) in [(None, vec![2, 1]), (Some("1"), vec![1, 1, 1])] {
         let mut context = ReaderBuilderContext::new(io.new_input(path)?);
         context.properties = HashMap::from([(key.into(), "2".into())]);
-        let mut builder = registry.read_builder::<RecordBatch, ArrowSchemaRef>(format, context)?;
+        let mut builder =
+            registry.reader_builder::<RecordBatch, ArrowSchemaRef>(format, context)?;
         if let Some(size) = override_size {
             builder = builder.set(key, size);
         }
@@ -1045,7 +1048,7 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
         .expect("encrypted DataFile must have key_metadata");
 
     let plain_attempt = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path_km).unwrap()),
         )
@@ -1056,7 +1059,7 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
     assert!(plain_attempt.is_err());
 
     let decrypted1: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path_km).unwrap()),
         )
@@ -1088,7 +1091,7 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
     let df2 = w2.close().await.unwrap();
 
     let decrypted2: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path_raw).unwrap()),
         )
@@ -1105,13 +1108,43 @@ async fn encrypted_data_writer_roundtrips_and_rejects_plaintext_reads(
 }
 
 #[rstest]
-#[case::parquet(DataFileFormat::Parquet)]
-#[case::avro(DataFileFormat::Avro)]
 #[tokio::test]
-async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
-    #[case] format: DataFileFormat,
-    #[values(false, true)] with_deletes: bool,
-) {
+async fn abort_after_write_error_discards_partial_output(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    let dir = TempDir::new().unwrap();
+    let path = format!("file://{}/data.{format}", dir.path().display());
+    let io = FileIO::new_with_fs();
+    let registry = format_registry();
+    let schema = simple_schema();
+    let builder = || {
+        registry
+            .data_write_builder::<RecordBatch, ArrowSchemaRef>(
+                format,
+                AppenderBuilderContext::new(io.clone(), &path),
+            )
+            .unwrap()
+            .schema(schema.clone())
+            .set("write.parquet.row-group-size-bytes", "1")
+    };
+    let batch = simple_batch(&schema, (0..2048).collect(), vec![Some("row"); 2048]);
+    let mut writer = builder().engine_schema(batch.schema()).build().await?;
+    writer.write(&batch).await?;
+    if format == DataFileFormat::Parquet {
+        assert!(io.new_output(&path)?.exists().await?);
+    }
+    let err = writer.write(&batch.project(&[0])?).await.unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::DataInvalid);
+    writer.abort().await?;
+    assert!(!io.new_output(&path)?.exists().await?);
+
+    io.new_output(&path)?.write("existing".into()).await?;
+    builder().overwrite().build().await?.abort().await?;
+    assert_eq!(io.new_input(&path)?.read().await?, "existing");
+    Ok(())
+}
+
+async fn write_split_fixture(format: DataFileFormat) -> (FileIO, String, u64) {
     let schema = simple_schema();
     let file_io = FileIO::new_with_memory();
     let path = format!("memory:///splits/data.{format}");
@@ -1141,7 +1174,18 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
             .unwrap();
     }
     let df = writer.close().await.unwrap();
-    let total_len = df.file_size_in_bytes();
+    (file_io, path, df.file_size_in_bytes())
+}
+
+#[rstest]
+#[case::parquet(DataFileFormat::Parquet)]
+#[case::avro(DataFileFormat::Avro)]
+#[tokio::test]
+async fn reader_builder_split_reads_partition_file_without_duplicates_or_gaps(
+    #[case] format: DataFileFormat,
+) {
+    let (file_io, path, total_len) = write_split_fixture(format).await;
+    let registry = format_registry();
 
     let pos_field = get_metadata_field(iceberg::metadata_columns::RESERVED_FIELD_ID_POS)
         .unwrap()
@@ -1157,14 +1201,10 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
             .unwrap(),
     );
 
-    let mut positions = iceberg::delete_vector::DeleteVector::default();
-    positions.insert_positions(&[0, 7, 19, 20, 73, 99]).unwrap();
-    let positions = with_deletes.then(|| Arc::new(positions));
     let open_split = |range| {
-        let mut context = ReaderBuilderContext::new(file_io.new_input(&path).unwrap());
-        context.position_deletes = positions.clone();
+        let context = ReaderBuilderContext::new(file_io.new_input(&path).unwrap());
         registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(format, context)
+            .reader_builder::<RecordBatch, ArrowSchemaRef>(format, context)
             .unwrap()
             .project(read_schema.clone())
             .split(range)
@@ -1204,12 +1244,91 @@ async fn read_builder_split_reads_partition_file_without_duplicates_or_gaps(
         start = end;
     }
 
-    let expected_ids: Vec<i32> = (0..100)
-        .filter(|id| positions.as_ref().is_none_or(|dv| !dv.contains(*id as u64)))
-        .collect();
+    let expected_ids: Vec<i32> = (0..100).collect();
     let expected_pos: Vec<i64> = expected_ids.iter().copied().map(i64::from).collect();
     assert_eq!(collected_ids, expected_ids);
     assert_eq!(collected_pos, expected_pos);
+}
+
+#[rstest]
+#[tokio::test]
+async fn scan_applies_position_deletes_across_splits_without_returning_pos(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    use iceberg::arrow::ArrowReaderBuilder;
+    use iceberg::scan::{FileScanTask, FileScanTaskDeleteFile};
+
+    let (io, path, len) = write_split_fixture(format).await;
+    let registry = format_registry();
+    let deleted = [0, 7, 19, 20, 73, 99];
+    let mut writer = registry
+        .position_delete_write_builder::<RecordBatch, ArrowSchemaRef>(
+            DataFileFormat::Avro,
+            AppenderBuilderContext::new(io.clone(), "memory:///splits/delete.avro"),
+        )?
+        .build()
+        .await?;
+    writer
+        .write(&RecordBatch::try_new(
+            position_delete_arrow_schema(),
+            vec![
+                Arc::new(StringArray::from(vec![path.as_str(); deleted.len()])),
+                Arc::new(Int64Array::from(deleted.to_vec())),
+            ],
+        )?)
+        .await?;
+    let file = writer.close().await?;
+    let delete = FileScanTaskDeleteFile::builder()
+        .with_file_path(file.file_path().to_string())
+        .with_file_size_in_bytes(file.file_size_in_bytes())
+        .with_file_type(DataContentType::PositionDeletes)
+        .with_file_format(DataFileFormat::Avro)
+        .with_partition_spec_id(0)
+        .build()?;
+    let step = len.div_ceil(4);
+    let tasks = (0..len).step_by(step as usize).map(move |start| {
+        FileScanTask::builder()
+            .with_file_size_in_bytes(len)
+            .with_start(start)
+            .with_length(step.min(len - start))
+            .with_data_file_path(path.clone())
+            .with_data_file_format(format)
+            .with_schema(simple_schema())
+            .with_project_field_ids(vec![1])
+            .with_deletes(vec![delete.clone()])
+            .with_case_sensitive(true)
+            .build()
+    });
+    let batches: Vec<RecordBatch> = ArrowReaderBuilder::new(io, iceberg::Runtime::current())
+        .with_format_model_registry(registry)
+        .with_options(
+            iceberg::arrow::ArrowReaderOptions::builder()
+                .with_batch_size(7)
+                .build(),
+        )
+        .build()
+        .read(Box::pin(futures::stream::iter(tasks)))?
+        .stream()
+        .try_collect()
+        .await?;
+    let mut ids = Vec::new();
+    for batch in batches {
+        assert_eq!(batch.num_columns(), 1);
+        ids.extend_from_slice(
+            batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .values(),
+        );
+    }
+    ids.sort_unstable();
+    let expected: Vec<i32> = (0..100)
+        .filter(|&id| !deleted.contains(&i64::from(id)))
+        .collect();
+    assert_eq!(ids, expected);
+    Ok(())
 }
 
 #[rstest]
@@ -1262,7 +1381,7 @@ async fn zero_start_and_length_scan_the_whole_file(
 #[case::parquet(DataFileFormat::Parquet)]
 #[case::avro(DataFileFormat::Avro)]
 #[tokio::test]
-async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fallback(
+async fn reader_builder_resolves_files_without_field_ids_via_name_mapping_and_fallback(
     #[case] format: DataFileFormat,
 ) {
     let raw_arrow_schema = Arc::new(ArrowSchema::new(vec![
@@ -1317,7 +1436,7 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
 
     let registry = format_registry();
     let mapped_batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -1350,7 +1469,7 @@ async fn read_builder_resolves_files_without_field_ids_via_name_mapping_and_fall
             .unwrap(),
     );
     let fallback_batches: Vec<RecordBatch> = registry
-        .read_builder::<RecordBatch, ArrowSchemaRef>(
+        .reader_builder::<RecordBatch, ArrowSchemaRef>(
             format,
             ReaderBuilderContext::new(file_io.new_input(&path).unwrap()),
         )
@@ -1565,6 +1684,42 @@ fn partition_key(schema: &SchemaRef, id: i32) -> iceberg::Result<PartitionKey> {
 
 #[rstest]
 #[tokio::test]
+async fn abort_preserves_closed_partitions_and_rolled_files(
+    #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
+) -> iceberg::Result<()> {
+    let io = FileIO::new_with_memory();
+    let registry = format_registry();
+    let schema = simple_schema();
+    let config = content_config(&registry, &io, format, "clustered")?;
+    let mut writer = ClusteredWriter::new(DataWriterBuilder::new(config, schema.clone()));
+    for id in [1, 2] {
+        let batch = simple_batch(&schema, vec![id], vec![None]);
+        writer.write(&partition_key(&schema, id)?, &batch).await?;
+    }
+    writer.abort().await?;
+    let first = format!("memory:///clustered/id_part=1/part-00000.{format}");
+    let second = format!("memory:///clustered/id_part=2/part-00001.{format}");
+    assert!(io.new_output(&first)?.exists().await?);
+    assert!(!io.new_output(&second)?.exists().await?);
+
+    let config = content_config(&registry, &io, format, "rolled")?.target_file_size(1);
+    let mut writer = DataWriterBuilder::new(config, schema.clone())
+        .build(None)
+        .await?;
+    writer
+        .write(&simple_batch(&schema, vec![1], vec![None]))
+        .await?;
+    writer.abort().await?;
+    assert!(
+        io.new_output(format!("memory:///rolled/part-00000.{format}"))?
+            .exists()
+            .await?
+    );
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
 async fn fanout_checks_the_engine_schema_on_each_roll(
     #[values(DataFileFormat::Parquet, DataFileFormat::Avro)] format: DataFileFormat,
 ) -> iceberg::Result<()> {
@@ -1683,7 +1838,7 @@ async fn fanout_routes_interleaved_batches_to_partition_files(
             Some("fanout")
         );
         let reader = registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(
+            .reader_builder::<RecordBatch, ArrowSchemaRef>(
                 format,
                 ReaderBuilderContext::new(io.new_input(file.file_path())?),
             )?
@@ -1869,7 +2024,7 @@ async fn rolling_data_files_preserve_partition_keys_and_rows(
             (&partition, format, Some(5))
         );
         let reader = registry
-            .read_builder::<RecordBatch, ArrowSchemaRef>(
+            .reader_builder::<RecordBatch, ArrowSchemaRef>(
                 format,
                 ReaderBuilderContext::new(file_io.new_input(file.file_path())?),
             )?
@@ -2136,12 +2291,12 @@ struct TrackingParquetModel {
     reads: TrackedReads,
 }
 
-struct TrackingReadBuilder(TrackedReads);
+struct TrackingReaderBuilder(TrackedReads);
 
-impl FileReaderBuilder for TrackingReadBuilder {
+impl FileReaderBuilder for TrackingReaderBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type Reader = <ParquetReadBuilder as FileReaderBuilder>::Reader;
+    type Reader = <ParquetReaderBuilder as FileReaderBuilder>::Reader;
 
     async fn build(
         &self,
@@ -2152,7 +2307,7 @@ impl FileReaderBuilder for TrackingReadBuilder {
             context.file_size_in_bytes,
         ));
         ParquetFormatModel::default()
-            .read_builder()
+            .reader_builder()
             .build(context)
             .await
     }
@@ -2161,15 +2316,15 @@ impl FileReaderBuilder for TrackingReadBuilder {
 impl FormatModel for TrackingParquetModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type ReadBuilder = TrackingReadBuilder;
+    type ReaderBuilder = TrackingReaderBuilder;
     type AppenderBuilder = <ParquetFormatModel as FormatModel>::AppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
     }
 
-    fn read_builder(&self) -> Self::ReadBuilder {
-        TrackingReadBuilder(self.reads.clone())
+    fn reader_builder(&self) -> Self::ReaderBuilder {
+        TrackingReaderBuilder(self.reads.clone())
     }
 
     fn appender_builder(&self) -> Self::AppenderBuilder {
@@ -2403,6 +2558,34 @@ async fn table_scan_reads_parquet_and_avro_data_and_delete_files_end_to_end(
         .try_collect()
         .await
         .unwrap();
+
+    // Both the equality key and the position are needed only for filtering.
+    let projected: Vec<RecordBatch> = table
+        .scan()
+        .select(["name"])
+        .build()
+        .unwrap()
+        .to_arrow(Default::default())
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    let mut names = Vec::new();
+    for batch in &projected {
+        assert_eq!(batch.num_columns(), 1);
+        names.extend(
+            batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .iter()
+                .flatten(),
+        );
+    }
+    names.sort_unstable();
+    assert_eq!(names, ["a4", "a7", "p1", "p3"]);
 
     if let Some(model) = parquet_override {
         let mut reads = model.reads.lock().unwrap().clone();

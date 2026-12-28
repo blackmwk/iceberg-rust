@@ -42,7 +42,7 @@ pub mod dynamic {
 
 pub use model::FormatModel;
 pub use read::{
-    BoxBatchStream, BoxFileReader, EqualityDeleteSet, FileReader, FileReaderBuilder, ReadBuilder,
+    BoxBatchStream, BoxFileReader, FileReader, FileReaderBuilder, ReaderBuilder,
     ReaderBuilderContext,
 };
 pub use registry::FormatModelRegistry;

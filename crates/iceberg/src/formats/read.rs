@@ -26,8 +26,6 @@ use futures::{Future, Stream};
 
 use super::model::DynFormatModelRef;
 use crate::Result;
-pub use crate::arrow::caching_delete_file_loader::EqDeleteSet as EqualityDeleteSet;
-use crate::delete_vector::DeleteVector;
 use crate::encryption::SensitiveBytes;
 use crate::expr::BoundPredicate;
 use crate::io::InputFile;
@@ -67,10 +65,6 @@ pub struct ReaderBuilderContext<S> {
     pub case_sensitive: bool,
     /// Best-effort pushdown predicate. Callers apply residuals for exact filtering.
     pub filter: Option<BoundPredicate>,
-    /// Positions to exclude, relative to the start of the file even for a split.
-    pub position_deletes: Option<Arc<DeleteVector>>,
-    /// Exclude a row if its key matches any set. Each set has its own equality fields.
-    pub equality_deletes: Vec<Arc<EqualityDeleteSet>>,
     /// Format-specific reader properties.
     pub properties: HashMap<String, String>,
     /// Target number of records per batch.
@@ -94,8 +88,6 @@ impl<S> ReaderBuilderContext<S> {
             engine_projection: None,
             case_sensitive: true,
             filter: None,
-            position_deletes: None,
-            equality_deletes: Vec::new(),
             properties: HashMap::new(),
             batch_size: None,
             id_to_constant: HashMap::new(),
@@ -116,9 +108,16 @@ pub trait FileReaderBuilder: Send + Sync + 'static {
 
     /// Opens the input file using the supplied options.
     ///
-    /// The reader must exclude all supplied position and equality deletes before
-    /// returning rows, preserving original row positions. Return
-    /// [`crate::ErrorKind::FeatureUnsupported`] if this cannot be guaranteed.
+    /// Readers decode both data and delete files. The scan applies deletes.
+    /// When projected, `_pos` must preserve zero-based positions in the original
+    /// file across splits and pruning. Report unsupported projections as
+    /// [`crate::ErrorKind::FeatureUnsupported`].
+    ///
+    /// Position delete files expose `file_path` (string) and `pos` (long) with
+    /// their reserved Iceberg field IDs. For equality deletes, preserve the
+    /// file schema and field IDs so the scan can project and evolve keys by
+    /// `equality_ids`. Arrow readers carry IDs in `PARQUET:field_id` metadata
+    /// for every file format.
     fn build(
         &self,
         context: ReaderBuilderContext<Self::Schema>,
@@ -126,18 +125,18 @@ pub trait FileReaderBuilder: Send + Sync + 'static {
 }
 
 /// Fluent builder for reading an [`InputFile`](crate::io::InputFile) into `D`.
-pub struct ReadBuilder<D, S = ()> {
+pub struct ReaderBuilder<D, S = ()> {
     model: DynFormatModelRef<D, S>,
     context: ReaderBuilderContext<S>,
 }
 
-impl<D, S> fmt::Debug for ReadBuilder<D, S> {
+impl<D, S> fmt::Debug for ReaderBuilder<D, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReadBuilder").finish_non_exhaustive()
+        f.debug_struct("ReaderBuilder").finish_non_exhaustive()
     }
 }
 
-impl<D, S> ReadBuilder<D, S>
+impl<D, S> ReaderBuilder<D, S>
 where
     D: Send + 'static,
     S: Send + Sync + 'static,

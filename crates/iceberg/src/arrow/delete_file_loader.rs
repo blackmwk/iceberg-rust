@@ -29,7 +29,7 @@ use crate::arrow::reader::ParquetReadOptions;
 use crate::arrow::record_batch_transformer::RecordBatchTransformerBuilder;
 use crate::arrow::scan_metrics::ScanMetrics;
 use crate::arrow::schema::try_get_field_id_from_metadata;
-use crate::formats::{FormatModelRegistry, ReadBuilder, ReaderBuilderContext};
+use crate::formats::{FormatModelRegistry, ReaderBuilder, ReaderBuilderContext};
 use crate::io::FileIO;
 use crate::scan::{ArrowRecordBatchStream, FileScanTaskDeleteFile};
 use crate::spec::{DataContentType, Schema, SchemaRef, prune_columns};
@@ -110,7 +110,7 @@ impl BasicDeleteFileLoader {
 
         let mut context = ReaderBuilderContext::new(input_file);
         context.file_size_in_bytes = Some(file_size);
-        let mut builder = ReadBuilder::new(model, context);
+        let mut builder = ReaderBuilder::new(model, context);
         if task.file_type() == DataContentType::PositionDeletes {
             builder = builder.project(position_delete_schema());
         }

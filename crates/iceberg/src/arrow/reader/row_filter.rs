@@ -51,7 +51,7 @@ use crate::spec::{
 use crate::{Error, ErrorKind};
 
 impl ArrowReader {
-    /// Applies split selection, pruning and mandatory deletes to a registered Parquet read.
+    /// Applies split selection, pruning and predicate pushdown to a registered Parquet read.
     pub(crate) async fn apply_parquet_filters(
         mut builder: ParquetRecordBatchStreamBuilder<ArrowFileReader>,
         context: &ReaderBuilderContext<ArrowSchemaRef>,
@@ -64,7 +64,6 @@ impl ArrowReader {
             .map(|range| Self::filter_row_groups_by_byte_range(builder.metadata(), range))
             .transpose()?;
         let mut selection = None;
-        let mut predicates = Vec::new();
         if let (Some(predicate), Some(schema)) = (&context.filter, &context.projected_schema) {
             let predicate = predicate.clone().rewrite_not();
             let (ids, field_map) = Self::build_field_id_set_and_map(
@@ -80,13 +79,14 @@ impl ArrowReader {
                 schema,
                 &context.id_to_constant,
             )?;
-            predicates.push(Self::build_scan_predicate(
+            let filter = Self::build_scan_predicate(
                 &predicate,
                 builder.parquet_schema(),
                 &ids,
                 &field_map,
                 schema,
-            )?);
+            )?;
+            builder = builder.with_row_filter(RowFilter::new(vec![filter]));
             if options.row_group_filtering_enabled() || options.bloom_filter_enabled() {
                 let mut candidates = groups
                     .take()
@@ -120,44 +120,6 @@ impl ArrowReader {
                     schema,
                 )?;
             }
-        }
-        if !context.equality_deletes.is_empty() {
-            let schema = context.projected_schema.as_ref().ok_or_else(|| {
-                invalid_data!(
-                    "Equality deletes require an Iceberg projection containing the equality fields"
-                )
-            })?;
-            for set in &context.equality_deletes {
-                for (_, id, _) in set.fields() {
-                    if schema.field_by_id(*id).is_none() {
-                        return Err(invalid_data!(
-                            "Equality delete field {id} is missing from the projection"
-                        ));
-                    }
-                }
-            }
-            predicates.extend(Self::build_equality_delete_predicates(
-                &context.equality_deletes,
-                builder.parquet_schema(),
-                builder.schema(),
-                positional,
-                schema,
-                |ids| missing_values_from_constants(ids, schema, &context.id_to_constant),
-            )?);
-        }
-        if !predicates.is_empty() {
-            builder = builder.with_row_filter(RowFilter::new(predicates));
-        }
-        if let Some(positions) = &context.position_deletes {
-            let keep = Self::build_deletes_row_selection(
-                builder.metadata().row_groups(),
-                &groups,
-                positions,
-            )?;
-            selection = Some(match selection {
-                None => keep,
-                Some(filter) => filter.intersection(&keep),
-            });
         }
         if let Some(selection) = selection {
             builder = builder.with_row_selection(selection);

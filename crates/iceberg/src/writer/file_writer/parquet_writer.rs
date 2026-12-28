@@ -179,7 +179,7 @@ impl ParquetWriterBuilder {
             inner_writer: None,
             writer_properties,
             current_row_num: 0,
-            output_file,
+            output_file: Arc::new(output_file),
             nan_value_count_visitor: NanValueCountVisitor::new_with_match_mode(self.match_mode),
             key_metadata,
         })
@@ -349,7 +349,7 @@ impl SchemaVisitor for IndexByParquetPathName {
 /// `ParquetWriter`` is used to write arrow data into parquet file on storage.
 pub struct ParquetWriter {
     schema: SchemaRef,
-    output_file: OutputFile,
+    output_file: Arc<OutputFile>,
     inner_writer: Option<AsyncArrowWriter<AsyncFileWriter>>,
     writer_properties: WriterProperties,
     current_row_num: usize,
@@ -772,10 +772,13 @@ fn resolve_writer_properties(
 }
 
 impl ParquetWriter {
-    async fn ensure_writer(&mut self) -> Result<&mut AsyncArrowWriter<AsyncFileWriter>> {
+    fn ensure_writer(&mut self) -> Result<&mut AsyncArrowWriter<AsyncFileWriter>> {
         if self.inner_writer.is_none() {
             let schema: ArrowSchemaRef = Arc::new(self.schema.as_ref().try_into()?);
-            let sink = AsyncFileWriter::new(self.output_file.writer().await?);
+            let sink = AsyncFileWriter {
+                output: self.output_file.clone(),
+                writer: None,
+            };
             self.inner_writer = Some(
                 AsyncArrowWriter::try_new(sink, schema, Some(self.writer_properties.clone()))
                     .map_err(|err| {
@@ -790,12 +793,31 @@ impl ParquetWriter {
             .expect("writer initialized above"))
     }
 
+    /// Discards unflushed row groups and cancels any open storage writer.
+    pub(crate) async fn abort(self) -> Result<()> {
+        if let Some(writer) = self.inner_writer
+            && let Some(sink) = writer.into_inner().writer
+        {
+            sink.abort().await?;
+        }
+        Ok(())
+    }
+
     /// Finishes one Parquet file, including a valid empty file when no rows were written.
     pub(crate) async fn close_file(mut self) -> Result<DataFileBuilder> {
-        let writer = self.ensure_writer().await?;
-        let metadata = writer.finish().await.map_err(|err| {
-            Error::new(ErrorKind::Unexpected, "Failed to finish parquet writer.").with_source(err)
-        })?;
+        let writer = self.ensure_writer()?;
+        let metadata = match writer.finish().await {
+            Ok(metadata) => metadata,
+            Err(err) => {
+                if let Err(cleanup) = self.abort().await {
+                    tracing::warn!("Failed to abort Parquet writer: {cleanup}");
+                }
+                return Err(
+                    Error::new(ErrorKind::Unexpected, "Failed to finish parquet writer.")
+                        .with_source(err),
+                );
+            }
+        };
         let written_size = writer.bytes_written();
         Self::parquet_to_data_file_builder(
             self.schema,
@@ -821,7 +843,7 @@ impl FileWriter for ParquetWriter {
         self.nan_value_count_visitor
             .compute(self.schema.clone(), batch_c)?;
 
-        let writer = self.ensure_writer().await?;
+        let writer = self.ensure_writer()?;
         writer.write(batch).await.map_err(|err| {
             Error::new(
                 ErrorKind::Unexpected,
@@ -862,38 +884,46 @@ impl CurrentFileStatus for ParquetWriter {
     }
 }
 
-/// AsyncFileWriter is a wrapper of FileWrite to make it compatible with tokio::io::AsyncWrite.
-///
-/// # NOTES
-///
-/// We keep this wrapper been used inside only.
-struct AsyncFileWriter(Box<dyn FileWrite>);
+/// Open storage on the first flush, after the Parquet encoder is initialized.
+struct AsyncFileWriter {
+    output: Arc<OutputFile>,
+    writer: Option<Box<dyn FileWrite>>,
+}
 
 impl AsyncFileWriter {
-    /// Create a new `AsyncFileWriter` with the given writer.
-    pub fn new(writer: Box<dyn FileWrite>) -> Self {
-        Self(writer)
+    async fn writer(&mut self) -> parquet::errors::Result<&mut dyn FileWrite> {
+        let writer = match &mut self.writer {
+            Some(writer) => writer,
+            slot @ None => slot.insert(self.output.writer().await.map_err(Self::storage_error)?),
+        };
+        Ok(writer.as_mut())
+    }
+
+    fn storage_error(err: Error) -> parquet::errors::ParquetError {
+        parquet::errors::ParquetError::External(Box::new(err))
     }
 }
 
 impl ArrowAsyncFileWriter for AsyncFileWriter {
     fn write(&mut self, bs: Bytes) -> BoxFuture<'_, parquet::errors::Result<()>> {
         Box::pin(async {
-            self.0
+            self.writer()
+                .await?
                 .write(bs)
                 .await
-                .map_err(|err| parquet::errors::ParquetError::External(Box::new(err)))
+                .map_err(Self::storage_error)
         })
     }
 
     fn complete(&mut self) -> BoxFuture<'_, parquet::errors::Result<()>> {
         Box::pin(async {
             // TODO(encryption): retain the stored file size in data-file key metadata.
-            self.0
+            self.writer()
+                .await?
                 .close()
                 .await
                 .map(|_| ())
-                .map_err(|err| parquet::errors::ParquetError::External(Box::new(err)))
+                .map_err(Self::storage_error)
         })
     }
 }

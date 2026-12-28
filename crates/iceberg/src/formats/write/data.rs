@@ -214,6 +214,10 @@ impl<A: FileAppender<Output = Vec<DataFileBuilder>>> ContentWriter for DataWrite
         self.appender.write(data)
     }
 
+    async fn abort(self) -> Result<()> {
+        self.appender.abort().await
+    }
+
     async fn close(self) -> Result<Vec<DataFile>> {
         self.appender
             .close()

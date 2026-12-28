@@ -166,6 +166,13 @@ where
             .map_or(0, FileAppender::current_written_size)
     }
 
+    async fn abort(self) -> Result<()> {
+        if let Some(appender) = self.current {
+            appender.abort().await?;
+        }
+        Ok(())
+    }
+
     /// Returns file builders in creation order, including the last partial file.
     async fn close(mut self) -> Result<Self::Output> {
         self.close_current().await?;

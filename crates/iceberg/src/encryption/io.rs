@@ -148,8 +148,8 @@ impl EncryptedOutputFile {
 
     /// Creates a writer that transparently encrypts on each write.
     pub async fn writer(&self) -> Result<Box<dyn FileWrite>> {
-        let raw_writer = self.inner.writer().await?;
         let cipher = build_cipher(&self.key_metadata)?;
+        let raw_writer = self.inner.writer().await?;
         let aad_prefix: Box<[u8]> = self.key_metadata.aad_prefix().unwrap_or_default().into();
         Ok(Box::new(AesGcmFileWrite::new(
             raw_writer, cipher, aad_prefix,
@@ -158,9 +158,7 @@ impl EncryptedOutputFile {
 
     /// Write bytes to the file and return its encrypted size.
     pub async fn write(&self, bs: Bytes) -> Result<FileMetadata> {
-        let mut writer = self.writer().await?;
-        writer.write(bs).await?;
-        writer.close().await
+        crate::io::write_and_close(self.writer().await?, bs).await
     }
 
     /// Deletes the underlying file.

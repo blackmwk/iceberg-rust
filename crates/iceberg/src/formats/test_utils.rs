@@ -58,9 +58,9 @@ impl FileReader for CustomReader {
     }
 }
 
-pub(super) struct CustomReadBuilder;
+pub(super) struct CustomReaderBuilder;
 
-impl FileReaderBuilder for CustomReadBuilder {
+impl FileReaderBuilder for CustomReaderBuilder {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
     type Reader = CustomReader;
@@ -107,6 +107,10 @@ impl FileAppender for CustomAppender {
         self.rows.len() * 8
     }
 
+    async fn abort(self) -> crate::Result<()> {
+        Ok(())
+    }
+
     async fn close(self) -> crate::Result<DataFileBuilder> {
         let payload = self
             .rows
@@ -147,15 +151,15 @@ impl FileAppenderBuilder for CustomAppenderBuilder {
 impl FormatModel for CustomFormatModel {
     type Data = CustomRow;
     type Schema = CustomEngineSchema;
-    type ReadBuilder = CustomReadBuilder;
+    type ReaderBuilder = CustomReaderBuilder;
     type AppenderBuilder = CustomAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Orc
     }
 
-    fn read_builder(&self) -> Self::ReadBuilder {
-        CustomReadBuilder
+    fn reader_builder(&self) -> Self::ReaderBuilder {
+        CustomReaderBuilder
     }
     fn appender_builder(&self) -> Self::AppenderBuilder {
         CustomAppenderBuilder

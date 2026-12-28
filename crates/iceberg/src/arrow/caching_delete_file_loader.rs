@@ -68,24 +68,14 @@ pub(crate) type EqDeleteKeySet = FnvHashSet<EqDeleteKey>;
 
 /// The parsed contents of equality-delete files sharing one column layout.
 #[derive(Debug, Clone, PartialEq)]
-pub struct EqDeleteSet {
+pub(crate) struct EqDeleteSet {
     pub(crate) keys: EqDeleteKeySet,
     pub(crate) fields: Vec<(String, i32, Type)>,
 }
 
 impl EqDeleteSet {
-    /// Returns the name, Iceberg field ID and type of each key column in tuple order.
-    pub fn fields(&self) -> &[(String, i32, Type)] {
-        &self.fields
-    }
-
-    /// Iterates the equality keys in field order. A null matches only a null.
-    pub fn keys(&self) -> impl Iterator<Item = &[Option<Datum>]> {
-        self.keys.iter().map(|key| key.0.as_slice())
-    }
-
     /// Removes matching rows from a batch projected to the supplied Iceberg schema.
-    pub fn filter_batch(
+    pub(super) fn filter_batch(
         &self,
         batch: arrow_array::RecordBatch,
         schema: &Schema,

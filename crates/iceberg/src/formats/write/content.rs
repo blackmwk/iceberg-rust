@@ -37,7 +37,11 @@ pub trait ContentWriter: Send {
     fn write<'a>(&'a mut self, data: &'a Self::Data) -> impl Future<Output = Result<()>> + Send;
 
     /// Finishes the partition and returns all its files in creation order.
+    /// On failure, attempt to abort all remaining active writes.
     fn close(self) -> impl Future<Output = Result<Vec<DataFile>>> + Send;
+
+    /// Abandons the active file. Previously rolled files belong to the write attempt.
+    fn abort(self) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Creates independent content writers from reusable configuration.

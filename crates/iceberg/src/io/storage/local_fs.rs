@@ -161,7 +161,11 @@ impl Storage for LocalFsStorage {
                 format!("Failed to create file {}: {}", path.display(), e),
             )
         })?;
-        Ok(Box::new(LocalFsFileWrite::new(file)))
+        Ok(Box::new(LocalFsFileWrite {
+            path: Some(path),
+            file: Some(file),
+            bytes_written: 0,
+        }))
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
@@ -248,22 +252,27 @@ impl FileRead for LocalFsFileRead {
 /// This struct implements `FileWrite` for writing to local files.
 #[derive(Debug)]
 pub struct LocalFsFileWrite {
+    path: Option<PathBuf>,
     file: Option<fs::File>,
     bytes_written: u64,
 }
 
-impl LocalFsFileWrite {
-    /// Create a new `LocalFsFileWrite` for the given file.
-    pub fn new(file: fs::File) -> Self {
-        Self {
-            file: Some(file),
-            bytes_written: 0,
-        }
-    }
-}
-
 #[async_trait]
 impl FileWrite for LocalFsFileWrite {
+    async fn abort(self: Box<Self>) -> Result<()> {
+        drop(self.file);
+        if let Some(path) = self.path
+            && let Err(err) = fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(Error::new(
+                ErrorKind::Unexpected,
+                format!("Failed to remove partial file {}: {err}", path.display()),
+            ));
+        }
+        Ok(())
+    }
+
     async fn write(&mut self, bs: Bytes) -> Result<()> {
         let file = self
             .file
@@ -289,6 +298,7 @@ impl FileWrite for LocalFsFileWrite {
 
         file.sync_all()
             .map_err(|e| Error::new(ErrorKind::Unexpected, format!("Failed to sync file: {e}")))?;
+        self.path = None;
 
         Ok(FileMetadata {
             size: self.bytes_written,

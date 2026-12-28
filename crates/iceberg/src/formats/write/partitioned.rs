@@ -34,7 +34,12 @@ pub trait PartitionedWriter: Send {
     ) -> impl Future<Output = Result<()>> + Send;
 
     /// Finishes the active partitions and returns all completed files.
+    /// On failure, attempt to abort all remaining active writes.
     fn close(self) -> impl Future<Output = Result<Vec<DataFile>>> + Send;
+
+    /// Aborts every active partition, even if an earlier abort fails.
+    /// Files already closed by rolling or partition changes belong to the write attempt.
+    fn abort(self) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Accepts interleaved input by keeping one content writer per partition.
@@ -73,11 +78,33 @@ where <B::Writer as ContentWriter>::Data: Sync
 
     async fn close(self) -> Result<Vec<DataFile>> {
         let mut files = Vec::new();
-        for writer in self.writers.into_values().flat_map(HashMap::into_values) {
-            files.extend(writer.close().await?);
+        let mut writers = self.writers.into_values().flat_map(HashMap::into_values);
+        while let Some(writer) = writers.next() {
+            match writer.close().await {
+                Ok(completed) => files.extend(completed),
+                Err(err) => {
+                    if let Err(cleanup) = abort_all(writers).await {
+                        tracing::warn!("Failed to abort remaining partitions: {cleanup}");
+                    }
+                    return Err(err);
+                }
+            }
         }
         Ok(files)
     }
+
+    async fn abort(self) -> Result<()> {
+        abort_all(self.writers.into_values().flat_map(HashMap::into_values)).await
+    }
+}
+
+async fn abort_all<W: ContentWriter>(writers: impl Iterator<Item = W>) -> Result<()> {
+    let mut result = Ok(());
+    for writer in writers {
+        // Always await each abort, retaining the first failure.
+        result = result.and(writer.abort().await);
+    }
+    result
 }
 
 /// Writes grouped input one partition at a time and rejects a return to a closed partition.
@@ -138,6 +165,13 @@ where <B::Writer as ContentWriter>::Data: Sync
         self.close_current().await?;
         Ok(self.files)
     }
+
+    async fn abort(self) -> Result<()> {
+        if let Some((_, writer)) = self.current {
+            writer.abort().await?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -177,6 +211,10 @@ mod tests {
             Ok(())
         }
 
+        async fn abort(self) -> Result<()> {
+            Ok(())
+        }
+
         async fn close(self) -> Result<Vec<DataFile>> {
             Ok(vec![
                 DataFileBuilder::default()
@@ -191,6 +229,57 @@ mod tests {
                     .unwrap(),
             ])
         }
+    }
+
+    #[tokio::test]
+    async fn fanout_cleans_up_every_partition_even_on_failure() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Clone, Default)]
+        struct FailingWriter(Arc<AtomicUsize>);
+
+        impl ContentWriterBuilder for FailingWriter {
+            type Writer = Self;
+
+            async fn build(&self, _: Option<PartitionKey>) -> Result<Self> {
+                Ok(self.clone())
+            }
+        }
+
+        impl ContentWriter for FailingWriter {
+            type Data = ();
+
+            async fn write(&mut self, _: &()) -> Result<()> {
+                Ok(())
+            }
+
+            async fn close(self) -> Result<Vec<DataFile>> {
+                Err(Error::new(ErrorKind::Unexpected, "close failed"))
+            }
+
+            async fn abort(self) -> Result<()> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(Error::new(ErrorKind::Unexpected, "abort failed"))
+            }
+        }
+
+        for close in [false, true] {
+            let builder = FailingWriter::default();
+            let mut writer = FanoutWriter::new(builder.clone());
+            for id in 1..=3 {
+                writer.write(&key(id), &()).await?;
+            }
+            let (err, expected, count) = if close {
+                (writer.close().await.unwrap_err(), "close failed", 2)
+            } else {
+                (writer.abort().await.unwrap_err(), "abort failed", 3)
+            };
+            assert_eq!(
+                (err.message(), builder.0.load(Ordering::Relaxed)),
+                (expected, count)
+            );
+        }
+        Ok(())
     }
 
     fn key(spec_id: i32) -> PartitionKey {

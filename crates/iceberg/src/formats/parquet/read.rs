@@ -31,9 +31,9 @@ use crate::metadata_columns::{
 use crate::{Error, Result};
 
 /// Opens Parquet files as Arrow record batch streams.
-pub struct ParquetReadBuilder;
+pub struct ParquetReaderBuilder;
 
-impl FileReaderBuilder for ParquetReadBuilder {
+impl FileReaderBuilder for ParquetReaderBuilder {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
     type Reader = ArrowBatchReader;

@@ -23,7 +23,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use super::model::{DynFormatModelRef, FormatModel};
 use super::{
     AppenderBuilderContext, DataWriteBuilder, EqualityDeleteWriteBuilder, ModelAppenderBuilder,
-    PositionDeleteWriteBuilder, ReadBuilder, ReaderBuilderContext,
+    PositionDeleteWriteBuilder, ReaderBuilder, ReaderBuilderContext,
 };
 use crate::error::invalid_data;
 use crate::spec::DataFileFormat;
@@ -195,17 +195,17 @@ impl FormatModelRegistry {
             })
     }
 
-    /// Creates a [`ReadBuilder`] for `format` and the supplied file context.
-    pub fn read_builder<D, S>(
+    /// Creates a [`ReaderBuilder`] for `format` and the supplied file context.
+    pub fn reader_builder<D, S>(
         &self,
         format: DataFileFormat,
         context: ReaderBuilderContext<S>,
-    ) -> Result<ReadBuilder<D, S>>
+    ) -> Result<ReaderBuilder<D, S>>
     where
         D: Send + 'static,
         S: Send + Sync + 'static,
     {
-        Ok(ReadBuilder::new(self.model::<D, S>(format)?, context))
+        Ok(ReaderBuilder::new(self.model::<D, S>(format)?, context))
     }
 
     /// Creates a physical [`ModelAppenderBuilder`] for `format` and the supplied file context.
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(df.partition_spec_id, 3);
 
         let rows: Vec<CustomRow> = isolated
-            .read_builder::<CustomRow, CustomEngineSchema>(
+            .reader_builder::<CustomRow, CustomEngineSchema>(
                 DataFileFormat::Orc,
                 ReaderBuilderContext::new(file_io.new_input(path).unwrap()),
             )

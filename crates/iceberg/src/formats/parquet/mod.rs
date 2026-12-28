@@ -35,7 +35,7 @@ mod write;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef as ArrowSchemaRef;
-pub use read::ParquetReadBuilder;
+pub use read::ParquetReaderBuilder;
 pub use write::{ParquetAppenderBuilder, ParquetFileAppender};
 
 use crate::formats::FormatModel;
@@ -56,15 +56,15 @@ impl ParquetFormatModel {
 impl FormatModel for ParquetFormatModel {
     type Data = RecordBatch;
     type Schema = ArrowSchemaRef;
-    type ReadBuilder = ParquetReadBuilder;
+    type ReaderBuilder = ParquetReaderBuilder;
     type AppenderBuilder = ParquetAppenderBuilder;
 
     fn format(&self) -> DataFileFormat {
         DataFileFormat::Parquet
     }
 
-    fn read_builder(&self) -> Self::ReadBuilder {
-        ParquetReadBuilder
+    fn reader_builder(&self) -> Self::ReaderBuilder {
+        ParquetReaderBuilder
     }
 
     fn appender_builder(&self) -> Self::AppenderBuilder {

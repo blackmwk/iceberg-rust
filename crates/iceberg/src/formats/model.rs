@@ -32,7 +32,7 @@ pub trait FormatModel: Debug + Send + Sync + 'static {
     /// Engine schema for the in-memory data.
     type Schema: Send + Sync + 'static;
     /// Builder for reading this model's data.
-    type ReadBuilder: FileReaderBuilder<Data = Self::Data, Schema = Self::Schema>;
+    type ReaderBuilder: FileReaderBuilder<Data = Self::Data, Schema = Self::Schema>;
     /// Builder for this model's file appenders.
     type AppenderBuilder: FileAppenderBuilder<Data = Self::Data, Schema = Self::Schema>;
 
@@ -40,7 +40,7 @@ pub trait FormatModel: Debug + Send + Sync + 'static {
     fn format(&self) -> DataFileFormat;
 
     /// Returns a reusable builder for this model's readers.
-    fn read_builder(&self) -> Self::ReadBuilder;
+    fn reader_builder(&self) -> Self::ReaderBuilder;
 
     /// Returns a reusable builder for this model's file appenders.
     fn appender_builder(&self) -> Self::AppenderBuilder;
@@ -84,7 +84,7 @@ impl<M: FormatModel> DynFormatModel for M {
         context: ReaderBuilderContext<M::Schema>,
     ) -> BoxFuture<'_, Result<BoxFileReader<M::Data, M::Schema>>> {
         Box::pin(async move {
-            let reader = self.read_builder().build(context).await?;
+            let reader = self.reader_builder().build(context).await?;
             Ok(Box::pin(reader) as BoxFileReader<M::Data, M::Schema>)
         })
     }
@@ -106,7 +106,7 @@ mod tests {
 
     use super::FormatModel;
     use crate::formats::test_utils::{
-        CustomAppender, CustomEngineSchema, CustomFormatModel, CustomReadBuilder, CustomRow,
+        CustomAppender, CustomEngineSchema, CustomFormatModel, CustomReaderBuilder, CustomRow,
     };
     use crate::formats::{
         AppenderBuilderContext, FileAppender, FileAppenderBuilder, FileCreationMode, FileReader,
@@ -119,7 +119,7 @@ mod tests {
     async fn typed_builders_and_shared_model_open_independent_files() -> crate::Result<()> {
         let io = FileIO::new_with_memory();
         let model = CustomFormatModel;
-        let reader = model.read_builder();
+        let reader = model.reader_builder();
         let builder = model.appender_builder();
         let registry = FormatModelRegistry::new();
         registry.register(model)?;
@@ -150,7 +150,7 @@ mod tests {
             assert_eq!((context.batch_size, context.case_sensitive), (None, true));
             context.engine_projection = Some(CustomEngineSchema);
             context.batch_size = Some(1);
-            let stream: <CustomReadBuilder as FileReaderBuilder>::Reader =
+            let stream: <CustomReaderBuilder as FileReaderBuilder>::Reader =
                 reader.build(context).await?;
             assert_eq!(stream.schema(), &CustomEngineSchema);
             assert_eq!(stream.try_collect::<Vec<_>>().await?, [CustomRow(id)]);

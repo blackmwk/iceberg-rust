@@ -166,8 +166,7 @@ impl ArrowReaderOptions {
             property(props, RANGE_FETCH_CONCURRENCY, io.range_fetch_concurrency)?;
         io.preload_column_index = property(props, PRELOAD_COLUMN_INDEX, io.preload_column_index)?;
         io.preload_offset_index = property(props, PRELOAD_OFFSET_INDEX, io.preload_offset_index)?;
-        io.preload_page_index = (options.row_selection_enabled && context.filter.is_some())
-            || context.position_deletes.is_some();
+        io.preload_page_index = options.row_selection_enabled && context.filter.is_some();
         Ok(options)
     }
 

@@ -93,7 +93,7 @@ impl DeleteVector {
     }
 
     /// Returns whether the file-relative row position is deleted.
-    pub fn contains(&self, pos: u64) -> bool {
+    pub(crate) fn contains(&self, pos: u64) -> bool {
         self.inner.contains(pos)
     }
 

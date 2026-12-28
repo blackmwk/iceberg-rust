@@ -422,6 +422,33 @@ pub trait FileWrite: Send + Unpin + 'static {
     ///
     /// Calling close on closed file will generate an error.
     async fn close(&mut self) -> Result<FileMetadata>;
+
+    /// Cancels an unfinished write without publishing buffered data.
+    /// Backends with multipart uploads or partial files should release them here.
+    async fn abort(self: Box<Self>) -> Result<()> {
+        Err(crate::Error::new(
+            crate::ErrorKind::FeatureUnsupported,
+            "Storage writer does not support abort",
+        ))
+    }
+}
+
+/// Writes a single buffer and attempts cleanup if either step fails.
+pub(crate) async fn write_and_close(
+    mut writer: Box<dyn FileWrite>,
+    bytes: Bytes,
+) -> Result<FileMetadata> {
+    let result = async {
+        writer.write(bytes).await?;
+        writer.close().await
+    }
+    .await;
+    if result.is_err()
+        && let Err(err) = writer.abort().await
+    {
+        tracing::warn!("Failed to abort storage writer: {err}");
+    }
+    result
 }
 
 /// Output file is used for writing to files..
