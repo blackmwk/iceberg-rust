@@ -39,6 +39,7 @@ use crate::delete_file_index::DeleteFileIndex;
 use crate::error::invalid_data;
 use crate::expr::visitors::inclusive_metrics_evaluator::InclusiveMetricsEvaluator;
 use crate::expr::{Bind, BoundPredicate, Predicate};
+use crate::formats::FormatModelRegistry;
 use crate::io::FileIO;
 use crate::metadata_columns::{
     RESERVED_FIELD_ID_PARTITION, get_metadata_field_id, is_metadata_column_name,
@@ -184,6 +185,7 @@ pub struct TableScanBuilder<'a> {
     filter: Option<Predicate>,
     concurrency_limit_manifest_entries: usize,
     concurrency_limit_manifest_files: usize,
+    format_model_registry: FormatModelRegistry,
 }
 
 impl<'a> TableScanBuilder<'a> {
@@ -199,7 +201,14 @@ impl<'a> TableScanBuilder<'a> {
             filter: None,
             concurrency_limit_manifest_entries: num_cpus,
             concurrency_limit_manifest_files: num_cpus,
+            format_model_registry: table.format_model_registry().clone(),
         }
+    }
+
+    /// Overrides the [`FormatModelRegistry`] used when reading planned files.
+    pub fn with_format_model_registry(mut self, registry: FormatModelRegistry) -> Self {
+        self.format_model_registry = registry;
+        self
     }
 
     /// Sets the scan's case sensitivity
@@ -361,6 +370,7 @@ impl<'a> TableScanBuilder<'a> {
                         concurrency_limit_manifest_entries: self.concurrency_limit_manifest_entries,
                         concurrency_limit_manifest_files: self.concurrency_limit_manifest_files,
                         runtime: self.table.runtime().clone(),
+                        format_model_registry: self.format_model_registry,
                     });
                 };
                 current_snapshot_id.clone()
@@ -426,6 +436,7 @@ impl<'a> TableScanBuilder<'a> {
             concurrency_limit_manifest_entries: self.concurrency_limit_manifest_entries,
             concurrency_limit_manifest_files: self.concurrency_limit_manifest_files,
             runtime: self.table.runtime().clone(),
+            format_model_registry: self.format_model_registry,
         })
     }
 }
@@ -448,6 +459,7 @@ pub struct TableScan {
     concurrency_limit_manifest_entries: usize,
 
     runtime: Runtime,
+    format_model_registry: FormatModelRegistry,
 }
 
 impl TableScan {
@@ -629,6 +641,7 @@ impl TableScan {
     /// only the nested Parquet configuration.
     pub async fn to_arrow(&self, options: ArrowReaderOptions) -> Result<ArrowRecordBatchStream> {
         ArrowReaderBuilder::new(self.file_io.clone(), self.runtime.clone())
+            .with_format_model_registry(self.format_model_registry.clone())
             .with_options(options)
             .build()
             .read(self.plan_files().await?)

@@ -509,6 +509,10 @@ impl AesGcmFileWrite {
 
 #[async_trait::async_trait]
 impl FileWrite for AesGcmFileWrite {
+    async fn abort(self: Box<Self>) -> Result<()> {
+        self.inner.abort().await
+    }
+
     async fn write(&mut self, bs: Bytes) -> Result<()> {
         if self.closed {
             return Err(Error::new(

@@ -899,6 +899,10 @@ impl OpenDalWriter {
 
 #[async_trait]
 impl FileWrite for OpenDalWriter {
+    async fn abort(mut self: Box<Self>) -> Result<()> {
+        self.inner.abort().await.map_err(from_opendal_error)
+    }
+
     async fn write(&mut self, bs: Bytes) -> Result<()> {
         let len = bs.len() as u64;
         opendal::Writer::write(&mut self.inner, bs)
@@ -1198,6 +1202,31 @@ mod tests {
     fn test_default_memory_operator() {
         let op = default_memory_operator();
         assert_eq!(op.info().scheme().to_string(), "memory");
+    }
+
+    #[cfg(feature = "opendal-memory")]
+    #[tokio::test]
+    async fn abort_encrypted_write_leaves_existing_object_intact() {
+        use iceberg::encryption::{EncryptedOutputFile, StandardKeyMetadata};
+
+        let storage = Arc::new(OpenDalStorage::Memory {
+            operator: default_memory_operator(),
+            client_config: OpenDalClientConfig::default(),
+        });
+        let path = "memory:///abort";
+        let previous = Bytes::from_static(b"existing");
+        storage.write(path, previous.clone()).await.unwrap();
+        let output = EncryptedOutputFile::new(
+            OutputFile::new(storage.clone(), path.to_string()),
+            StandardKeyMetadata::try_new(b"0123456789abcdef").unwrap(),
+        );
+        let mut writer = output.writer().await.unwrap();
+        writer.write(Bytes::from_static(b"partial")).await.unwrap();
+        writer.abort().await.unwrap();
+        assert_eq!(
+            storage.new_input(path).unwrap().read().await.unwrap(),
+            previous
+        );
     }
 
     #[cfg(feature = "opendal-memory")]

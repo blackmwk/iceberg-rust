@@ -16,6 +16,7 @@
 // under the License.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
@@ -324,9 +325,25 @@ impl<T: AsRef<dyn FileRead> + Send + Sync + Unpin + 'static> FileRead for T {
     }
 }
 
+struct CountingFileRead {
+    inner: Box<dyn FileRead>,
+    bytes_read: Arc<AtomicU64>,
+}
+
+#[async_trait::async_trait]
+impl FileRead for CountingFileRead {
+    async fn read(&self, range: Range<u64>) -> Result<Bytes> {
+        let bytes = self.inner.read(range).await?;
+        self.bytes_read
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        Ok(bytes)
+    }
+}
+
 /// Input file is used for reading from files.
 #[derive(Debug)]
 pub struct InputFile {
+    bytes_read: Option<Arc<AtomicU64>>,
     storage: Arc<dyn Storage>,
     // Absolute path of file.
     path: String,
@@ -335,7 +352,16 @@ pub struct InputFile {
 impl InputFile {
     /// Creates a new input file.
     pub fn new(storage: Arc<dyn Storage>, path: String) -> Self {
-        Self { storage, path }
+        Self {
+            storage,
+            path,
+            bytes_read: None,
+        }
+    }
+
+    pub(crate) fn with_read_counter(mut self, counter: Arc<AtomicU64>) -> Self {
+        self.bytes_read = Some(counter);
+        self
     }
 
     /// Absolute path to root uri.
@@ -357,14 +383,25 @@ impl InputFile {
     ///
     /// For continuous reading, use [`Self::reader`] instead.
     pub async fn read(&self) -> Result<Bytes> {
-        self.storage.read(&self.path).await
+        let bytes = self.storage.read(&self.path).await?;
+        if let Some(counter) = &self.bytes_read {
+            counter.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        }
+        Ok(bytes)
     }
 
     /// Creates [`FileRead`] for continuous reading.
     ///
     /// For one-time reading, use [`Self::read`] instead.
     pub async fn reader(&self) -> Result<Box<dyn FileRead>> {
-        self.storage.reader(&self.path).await
+        let inner = self.storage.reader(&self.path).await?;
+        match &self.bytes_read {
+            Some(counter) => Ok(Box::new(CountingFileRead {
+                inner,
+                bytes_read: Arc::clone(counter),
+            })),
+            None => Ok(inner),
+        }
     }
 }
 
@@ -385,6 +422,33 @@ pub trait FileWrite: Send + Unpin + 'static {
     ///
     /// Calling close on closed file will generate an error.
     async fn close(&mut self) -> Result<FileMetadata>;
+
+    /// Cancels an unfinished write without publishing buffered data.
+    /// Backends with multipart uploads or partial files should release them here.
+    async fn abort(self: Box<Self>) -> Result<()> {
+        Err(crate::Error::new(
+            crate::ErrorKind::FeatureUnsupported,
+            "Storage writer does not support abort",
+        ))
+    }
+}
+
+/// Writes a single buffer and attempts cleanup if either step fails.
+pub(crate) async fn write_and_close(
+    mut writer: Box<dyn FileWrite>,
+    bytes: Bytes,
+) -> Result<FileMetadata> {
+    let result = async {
+        writer.write(bytes).await?;
+        writer.close().await
+    }
+    .await;
+    if result.is_err()
+        && let Err(err) = writer.abort().await
+    {
+        tracing::warn!("Failed to abort storage writer: {err}");
+    }
+    result
 }
 
 /// Output file is used for writing to files..
@@ -420,10 +484,7 @@ impl OutputFile {
 
     /// Converts into [`InputFile`].
     pub fn to_input_file(self) -> InputFile {
-        InputFile {
-            storage: self.storage,
-            path: self.path,
-        }
+        InputFile::new(self.storage, self.path)
     }
 
     /// Create a new output file with given bytes.

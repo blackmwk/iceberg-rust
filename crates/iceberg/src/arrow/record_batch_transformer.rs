@@ -77,7 +77,7 @@ fn field_with_id(
 /// Matches Java's `PartitionUtil.constantsMap()` which filters `if (field.transform().isIdentity())`.
 ///
 /// # References
-/// - Spec: https://iceberg.apache.org/spec/#column-projection
+/// - [Iceberg column projection](https://iceberg.apache.org/spec/#column-projection)
 /// - Java: core/src/main/java/org/apache/iceberg/util/PartitionUtil.java:constantsMap()
 pub(crate) fn constants_map(
     partition_spec: &PartitionSpec,
@@ -866,11 +866,11 @@ impl RecordBatchTransformerBuilder {
 /// partition metadata, so actual `id` values must be read from the data file.
 ///
 /// # References
-/// - Spec: https://iceberg.apache.org/spec/#column-projection
+/// - [Iceberg column projection](https://iceberg.apache.org/spec/#column-projection)
 /// - Java: parquet/src/main/java/org/apache/iceberg/parquet/ReadConf.java (field ID resolution)
 /// - Java: core/src/main/java/org/apache/iceberg/util/PartitionUtil.java (partition constants)
 #[derive(Debug)]
-pub(crate) struct RecordBatchTransformer {
+pub struct RecordBatchTransformer {
     snapshot_schema: Arc<IcebergSchema>,
     projected_iceberg_field_ids: Vec<i32>,
     // Unified map of all per-file constant columns (metadata, identity partition, _partition struct).
@@ -881,16 +881,13 @@ pub(crate) struct RecordBatchTransformer {
     // Iceberg projection rules (name mapping / initial-default / null)
     virtual_fields: HashSet<i32>,
 
-    // BatchTransform gets lazily constructed based on the schema of
-    // the first RecordBatch we receive from the file
+    // Prepared from the decoded file schema or lazily from the first batch.
     batch_transform: Option<BatchTransform>,
 }
 
 impl RecordBatchTransformer {
-    pub(crate) fn process_record_batch(
-        &mut self,
-        record_batch: RecordBatch,
-    ) -> Result<RecordBatch> {
+    /// Applies the projection and schema evolution rules to a decoded batch.
+    pub fn process_record_batch(&mut self, record_batch: RecordBatch) -> Result<RecordBatch> {
         Ok(match &self.batch_transform {
             Some(BatchTransform::PassThrough) => record_batch,
             Some(BatchTransform::Modify {
@@ -902,7 +899,7 @@ impl RecordBatchTransformer {
                     .with_row_count(Some(record_batch.num_rows()));
                 RecordBatch::try_new_with_options(
                     Arc::clone(target_schema),
-                    self.transform_columns(record_batch.columns(), operations)?,
+                    self.transform_columns(&record_batch, operations)?,
                     &options,
                 )?
             }
@@ -917,17 +914,28 @@ impl RecordBatchTransformer {
                 )?
             }
             None => {
-                self.batch_transform = Some(Self::generate_batch_transform(
-                    record_batch.schema_ref(),
-                    self.snapshot_schema.as_ref(),
-                    &self.projected_iceberg_field_ids,
-                    &self.constant_fields,
-                    &self.virtual_fields,
-                )?);
-
+                self.prepare(record_batch.schema_ref())?;
                 self.process_record_batch(record_batch)?
             }
         })
+    }
+
+    pub(crate) fn prepare(&mut self, source_schema: &ArrowSchemaRef) -> Result<ArrowSchemaRef> {
+        let transform = Self::generate_batch_transform(
+            source_schema,
+            self.snapshot_schema.as_ref(),
+            &self.projected_iceberg_field_ids,
+            &self.constant_fields,
+            &self.virtual_fields,
+        )?;
+        let output_schema = match &transform {
+            BatchTransform::PassThrough => source_schema,
+            BatchTransform::Modify { target_schema, .. }
+            | BatchTransform::ModifySchema { target_schema } => target_schema,
+        }
+        .clone();
+        self.batch_transform = Some(transform);
+        Ok(output_schema)
     }
 
     // Compare the schema of the incoming RecordBatches to the schema of
@@ -1375,13 +1383,11 @@ impl RecordBatchTransformer {
 
     fn transform_columns(
         &self,
-        columns: &[Arc<dyn ArrowArray>],
+        batch: &RecordBatch,
         operations: &[ColumnSource],
     ) -> Result<Vec<Arc<dyn ArrowArray>>> {
-        if columns.is_empty() {
-            return Ok(columns.to_vec());
-        }
-        let num_rows = columns[0].len();
+        let columns = batch.columns();
+        let num_rows = batch.num_rows();
 
         operations
             .iter()

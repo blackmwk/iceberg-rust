@@ -15,16 +15,37 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Positional delete handling for `ArrowReader`: converting a `DeleteVector`
-//! into a Parquet `RowSelection` that skips the deleted rows, while respecting
-//! any row-group selection made by the predicate evaluator.
+//! Positional deletes are applied to decoded batches for registered readers
+//! and to Parquet row selections in the built-in scan path.
 
+use arrow_array::builder::BooleanBuilder;
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_select::filter::filter_record_batch;
 use parquet::arrow::arrow_reader::{RowSelection, RowSelector};
 use parquet::file::metadata::RowGroupMetaData;
 
 use super::ArrowReader;
+use super::row_lineage::column_by_field_id;
 use crate::delete_vector::DeleteVector;
-use crate::error::Result;
+use crate::error::{Result, invalid_data};
+use crate::metadata_columns::RESERVED_FIELD_ID_POS;
+
+pub(super) fn apply_position_deletes(
+    batch: RecordBatch,
+    deletes: &DeleteVector,
+) -> Result<RecordBatch> {
+    let positions = column_by_field_id(&batch, RESERVED_FIELD_ID_POS)
+        .and_then(|col| col.as_any().downcast_ref::<Int64Array>())
+        .ok_or_else(|| invalid_data!("Position deletes require an Int64 _pos column"))?;
+    let mut keep = BooleanBuilder::with_capacity(batch.num_rows());
+    for pos in positions {
+        let pos = pos
+            .and_then(|v| u64::try_from(v).ok())
+            .ok_or_else(|| invalid_data!("Invalid null or negative _pos for position deletes"))?;
+        keep.append_value(!deletes.contains(pos));
+    }
+    Ok(filter_record_batch(&batch, &keep.finish())?)
+}
 
 impl ArrowReader {
     /// computes a `RowSelection` from positional delete indices.
@@ -139,13 +160,39 @@ mod tests {
     use roaring::RoaringTreemap;
     use tempfile::TempDir;
 
+    use super::apply_position_deletes;
     use crate::Runtime;
     use crate::arrow::{ArrowReader, ArrowReaderBuilder};
     use crate::delete_vector::{DeleteVector, mixed_delete_vectors};
     use crate::io::FileIO;
+    use crate::metadata_columns::RESERVED_FIELD_ID_POS;
     use crate::scan::{FileScanTask, FileScanTaskDeleteFile, FileScanTaskStream};
     use crate::spec::{DataContentType, DataFileFormat, NestedField, PrimitiveType, Schema, Type};
     use crate::test_utils::encode_dv_blob;
+
+    #[test]
+    fn position_deletes_require_valid_file_positions() {
+        use arrow_array::{ArrayRef, Int64Array};
+
+        let deletes = DeleteVector::default();
+        for (id, column) in [
+            (1, Arc::new(Int64Array::from(vec![0])) as ArrayRef),
+            (
+                RESERVED_FIELD_ID_POS,
+                Arc::new(StringArray::from(vec!["0"])),
+            ),
+            (RESERVED_FIELD_ID_POS, Arc::new(Int64Array::new_null(1))),
+            (RESERVED_FIELD_ID_POS, Arc::new(Int64Array::from(vec![-1]))),
+        ] {
+            let field = Field::new("_pos", column.data_type().clone(), true).with_metadata(
+                HashMap::from([(PARQUET_FIELD_ID_META_KEY.to_string(), id.to_string())]),
+            );
+            let batch = RecordBatch::try_new(Arc::new(ArrowSchema::new(vec![field])), vec![column])
+                .unwrap();
+            let err = apply_position_deletes(batch, &deletes).unwrap_err();
+            assert_eq!(err.kind(), crate::ErrorKind::DataInvalid);
+        }
+    }
 
     fn build_test_row_group_meta(
         schema_descr: SchemaDescPtr,

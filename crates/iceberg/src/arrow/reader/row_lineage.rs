@@ -93,7 +93,7 @@ pub(crate) fn synthesize_row_id_column(
 }
 
 /// Returns the batch column tagged with `field_id` (via `PARQUET_FIELD_ID_META_KEY`), if any.
-fn column_by_field_id(batch: &RecordBatch, field_id: i32) -> Option<&ArrayRef> {
+pub(super) fn column_by_field_id(batch: &RecordBatch, field_id: i32) -> Option<&ArrayRef> {
     batch
         .schema()
         .fields()

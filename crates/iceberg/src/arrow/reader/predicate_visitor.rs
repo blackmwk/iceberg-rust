@@ -34,8 +34,8 @@ use arrow_string::like::starts_with;
 use fnv::FnvHashSet;
 use parquet::schema::types::SchemaDescriptor;
 
+use super::row_filter::missing_field_values;
 use crate::arrow::get_arrow_datum;
-use crate::arrow::record_batch_transformer::constants_map;
 use crate::error::{Result, invalid_data};
 use crate::expr::visitors::bound_predicate_visitor::{BoundPredicateVisitor, visit};
 use crate::expr::visitors::expression_evaluator::ExpressionEvaluatorVisitor;
@@ -197,6 +197,84 @@ impl BoundPredicateVisitor for CollectFieldIdVisitor {
     }
 }
 
+pub(crate) fn collect_predicate_field_ids(predicate: &BoundPredicate) -> Result<HashSet<i32>> {
+    let mut visitor = CollectFieldIdVisitor {
+        field_ids: HashSet::new(),
+    };
+    visit(&mut visitor, predicate)?;
+    Ok(visitor.field_ids())
+}
+
+pub(crate) fn residual_for_missing_fields_with_constants(
+    predicate: BoundPredicate,
+    predicate_field_ids: &HashSet<i32>,
+    field_id_map: &HashMap<i32, usize>,
+    schema: &Schema,
+    constants: &HashMap<i32, Literal>,
+) -> Result<BoundPredicate> {
+    if predicate_field_ids
+        .iter()
+        .all(|id| field_id_map.contains_key(id))
+    {
+        return Ok(predicate);
+    }
+
+    let mut constant_field_ids = HashSet::new();
+    let row: Struct = schema
+        .as_struct()
+        .fields()
+        .iter()
+        .map(|field| {
+            if !predicate_field_ids.contains(&field.id) || field_id_map.contains_key(&field.id) {
+                return None;
+            }
+            let value = constants
+                .get(&field.id)
+                .cloned()
+                .or_else(|| field.initial_default.clone());
+            if value.is_some() {
+                constant_field_ids.insert(field.id);
+            }
+            value
+        })
+        .collect();
+
+    if constant_field_ids.is_empty() {
+        return Ok(predicate);
+    }
+    visit(
+        &mut MissingFieldResidualVisitor {
+            row: &row,
+            constant_field_ids: &constant_field_ids,
+        },
+        &predicate,
+    )
+}
+
+pub(crate) fn build_batch_predicate_evaluator(
+    predicate: &BoundPredicate,
+    arrow_schema: &arrow_schema::SchemaRef,
+) -> Result<Box<PredicateResult>> {
+    let mut column_map = HashMap::new();
+    let mut column_indices = Vec::new();
+    for (idx, field) in arrow_schema.fields().iter().enumerate() {
+        if let Some(id) = field
+            .metadata()
+            .get(parquet::arrow::PARQUET_FIELD_ID_META_KEY)
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            column_map.insert(id, idx);
+            column_indices.push(idx);
+        }
+    }
+    let mut converter = PredicateConverter {
+        parquet_schema: None,
+        column_map: &column_map,
+        column_indices: &column_indices,
+    };
+    visit(&mut converter, predicate)
+}
+
 /// Returns the residual of `predicate` for one data file: each leaf on a top-level field that is
 /// missing from the file becomes `AlwaysTrue` or `AlwaysFalse`, based on the value projection
 /// returns for that field. That value is the identity partition value, otherwise the field's
@@ -214,41 +292,27 @@ pub(super) fn residual_for_missing_fields(
     partition_spec: Option<&PartitionSpec>,
     partition: Option<&Struct>,
 ) -> Result<BoundPredicate> {
-    if predicate_field_ids
+    let missing_field_ids: HashSet<i32> = predicate_field_ids
         .iter()
-        .all(|id| field_id_map.contains_key(id))
-    {
+        .filter(|id| !field_id_map.contains_key(id))
+        .copied()
+        .collect();
+    let values = missing_field_values(&missing_field_ids, schema, partition_spec, partition)?;
+    if values.is_empty() {
         return Ok(predicate);
     }
 
-    let partition_constants = match (partition_spec, partition) {
-        (Some(spec), Some(data)) => constants_map(spec, data, schema)?,
-        _ => HashMap::new(),
-    };
-
-    let mut constant_field_ids = HashSet::new();
+    let constant_field_ids: HashSet<i32> = values.keys().copied().collect();
     let row: Struct = schema
         .as_struct()
         .fields()
         .iter()
         .map(|field| {
-            if !predicate_field_ids.contains(&field.id) || field_id_map.contains_key(&field.id) {
-                return None;
-            }
-            let value = match partition_constants.get(&field.id) {
-                Some(datum) => Some(Literal::Primitive(datum.literal().clone())),
-                None => field.initial_default.clone(),
-            };
-            if value.is_some() {
-                constant_field_ids.insert(field.id);
-            }
-            value
+            values
+                .get(&field.id)
+                .map(|datum| Literal::Primitive(datum.literal().clone()))
         })
         .collect();
-
-    if constant_field_ids.is_empty() {
-        return Ok(predicate);
-    }
     visit(
         &mut MissingFieldResidualVisitor {
             row: &row,
@@ -444,8 +508,8 @@ impl BoundPredicateVisitor for MissingFieldResidualVisitor<'_> {
 
 /// A visitor to convert Iceberg bound predicates to Arrow predicates.
 pub(super) struct PredicateConverter<'a> {
-    /// The Parquet schema descriptor.
-    pub(super) parquet_schema: &'a SchemaDescriptor,
+    /// The Parquet schema descriptor, if evaluating directly against a Parquet projection.
+    pub(super) parquet_schema: Option<&'a SchemaDescriptor>,
     /// The map between field id and leaf column index in Parquet schema.
     pub(super) column_map: &'a HashMap<i32, usize>,
     /// The required column indices in Parquet schema for the predicates.
@@ -460,7 +524,9 @@ impl PredicateConverter<'_> {
     fn bound_reference(&mut self, reference: &BoundReference) -> Result<Option<usize>> {
         // The leaf column's index in Parquet schema.
         if let Some(column_idx) = self.column_map.get(&reference.field().id) {
-            if self.parquet_schema.get_column_root(*column_idx).is_group() {
+            if let Some(parquet_schema) = self.parquet_schema
+                && parquet_schema.get_column_root(*column_idx).is_group()
+            {
                 return Err(invalid_data!(
                     "Leaf column `{}` in predicates isn't a root column in Parquet schema.",
                     reference.field().name
@@ -1032,7 +1098,7 @@ mod tests {
         let column_indices: Vec<usize> = (0..parquet_schema.num_columns()).collect();
 
         let mut converter = PredicateConverter {
-            parquet_schema: &parquet_schema,
+            parquet_schema: Some(&parquet_schema),
             column_map: &column_map,
             column_indices: &column_indices,
         };

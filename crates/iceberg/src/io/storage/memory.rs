@@ -303,6 +303,11 @@ impl MemoryFileWrite {
 
 #[async_trait]
 impl FileWrite for MemoryFileWrite {
+    async fn abort(self: Box<Self>) -> Result<()> {
+        // The buffer becomes visible only on close.
+        Ok(())
+    }
+
     async fn write(&mut self, bs: Bytes) -> Result<()> {
         if self.closed {
             return Err(invalid_data!("Cannot write to closed file"));
